@@ -211,6 +211,17 @@ GAPS = {
     "bash +o histexpand -c": "bash +o histexpand -c 'docker compose up -d'",
     "bash -O extglob -c": "bash -O extglob -c 'docker compose up -d'",
     "bash +O extglob -c": "bash +O extglob -c 'docker compose up -d'",
+    "bash -euo pipefail -c, o last in a cluster": "bash -euo pipefail -c 'docker compose up -d'",
+    "bash -eo pipefail -c": "bash -eo pipefail -c 'docker compose up -d'",
+    "bash --rcfile file -c": "bash --rcfile /dev/null -c 'docker compose up -d'",
+    "bash --init-file file -c": "bash --init-file /dev/null -c 'docker compose up -d'",
+    # Found by the self-review of this change.
+    "a redirect, with its fd number, before the command": "2>/dev/null docker compose up -d",
+    "an empty project name": "docker compose -p '' -f docker-compose.local.yml up -d",
+    "an empty file name": "docker compose -p shop-localtest --file= up -d",
+    "an empty project name after a real one, the last one winning": (
+        "docker compose -p shop-localtest -p '' -f docker-compose.local.yml up -d"),
+    "compose rm --stop=true": "docker compose rm --stop=true",
     "bash by full path": "/bin/bash -c 'docker compose up -d'",
     "sudo bash -c, after a cd": "sudo bash -c 'cd /srv/shop && docker compose up -d'",
     "a -c string inside another": "bash -c \"sh -c 'docker compose up -d'\"",
@@ -232,7 +243,8 @@ OPTIONS_WITH_A_VALUE = {
              "--other-user root", "-C 3", "--close-from 3", "-D /srv", "--chdir /srv",
              "-R /", "--chroot /", "-r role", "--role role", "-t type", "--type type",
              "-T 60", "--command-timeout 60", "-p pw:", "--prompt pw:", "-c class",
-             "--login-class class"],
+             "--login-class class", "-h localhost", "--host localhost", "-a type",
+             "--auth-type type"],
     "env": ["-u HOME", "--unset HOME", "-C /srv", "--chdir /srv"],
     "timeout": ["-s KILL 60", "--signal KILL 60", "-k 5 60", "--kill-after 5 60"],
     "nice": ["-n 5", "--adjustment 5"],
@@ -241,7 +253,7 @@ OPTIONS_WITH_A_VALUE = {
     "exec": ["-a name"],
     "xargs": ["-a list.txt", "--arg-file list.txt", "-d ,", "--delimiter ,", "-E END",
               "-I X", "-L 1", "-n 1", "--max-args 1", "-P 4", "--max-procs 4", "-s 4096",
-              "--max-chars 4096"],
+              "--max-chars 4096", "--process-slot-var SLOT"],
     "docker": ["-c prod", "--context prod", "--config /etc/docker", "-H tcp://host:2376",
                "--host tcp://host:2376", "-l debug", "--log-level debug",
                "--tlscacert ca.pem", "--tlscert cert.pem", "--tlskey key.pem"],
@@ -275,6 +287,7 @@ GAPS_LEFT_ALONE = {
     "compose rm": "docker compose rm",
     "compose rm -f": "docker compose rm -f",
     "compose rm --volumes, an s in a long option": "docker compose rm --volumes",
+    "compose rm --stop=false": "docker compose rm --stop=false",
     # The new subcommands, scoped.
     "a scoped stop": "docker compose -p shop-localtest -f docker-compose.local.yml stop",
     "a scoped run": "docker compose -p shop-localtest -f docker-compose.local.yml run --rm api ls",
@@ -309,6 +322,17 @@ class TheGapsClosedIn020(unittest.TestCase):
                     command = f"{program} {option} docker compose up -d"
                 with self.subTest(command=command):
                     self.assertIsNotNone(verdict(command), f"was allowed\n{command}")
+
+    def test_a_compose_option_value_named_like_a_subcommand_hides_nothing(self):
+        """⚠️ 0.1.1 denied `--profile build up`: a profile named `build` must
+        not be read as the subcommand. compose's own options that take a
+        value, from `docker compose --help` and docker-compose 1.x."""
+        for option in ("--ansi", "--env-file", "--parallel", "--profile", "--progress",
+                       "--project-directory", "--workdir", "-c", "--context", "-H", "--host",
+                       "--log-level", "--tlscacert", "--tlscert", "--tlskey"):
+            command = f"docker compose {option} build up -d"
+            with self.subTest(command=command):
+                self.assertIsNotNone(verdict(command), f"was allowed\n{command}")
 
     def test_what_was_denied_already_still_is(self):
         for label, command in KEPT.items():

@@ -84,6 +84,12 @@ COMPOSE_SUBCOMMANDS = DESTRUCTIVE_COMPOSE | {
     "export", "help", "images", "logs", "ls", "port", "ps", "publish", "pull", "push",
     "rm", "stats", "top", "unpause", "version", "viz", "volumes", "wait",
 }
+# compose's own options that take a value, besides `-p` and `-f`: skipped
+# with it, so a profile named `build` is not read as the subcommand. From
+# `docker compose --help`, and docker-compose 1.x for the hyphenated command.
+COMPOSE_OPTIONS = {"--ansi", "--env-file", "--parallel", "--profile", "--progress",
+                   "--project-directory", "--workdir", "-c", "--context", "-H", "--host",
+                   "--log-level", "--tlscacert", "--tlscert", "--tlskey"}
 
 # `docker <these>` and `docker container <these>` create or start a container.
 DOCKER_STARTS = {"run", "create", "start"}
@@ -95,7 +101,8 @@ DOCKER_STARTS = {"run", "create", "start"}
 WRAPPERS = {
     "sudo": {"-u", "--user", "-g", "--group", "-U", "--other-user", "-C", "--close-from",
              "-D", "--chdir", "-R", "--chroot", "-r", "--role", "-t", "--type",
-             "-T", "--command-timeout", "-p", "--prompt", "-c", "--login-class"},
+             "-T", "--command-timeout", "-p", "--prompt", "-c", "--login-class",
+             "-h", "--host", "-a", "--auth-type"},
     "env": {"-u", "--unset", "-C", "--chdir"},
     "timeout": {"-s", "--signal", "-k", "--kill-after"},
     "nice": {"-n", "--adjustment"},
@@ -103,7 +110,7 @@ WRAPPERS = {
     "time": {"-f", "--format", "-o", "--output"},
     "exec": {"-a"},
     "xargs": {"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args",
-              "-P", "--max-procs", "-s", "--max-chars"},
+              "-P", "--max-procs", "-s", "--max-chars", "--process-slot-var"},
     "command": set(),
     "nohup": set(),
     "setsid": set(),
@@ -113,9 +120,9 @@ DOCKER_OPTIONS = {"-c", "--context", "--config", "-H", "--host", "-l", "--log-le
                   "--tlscacert", "--tlscert", "--tlskey"}
 
 # The shells whose `-c '<string>'` runs a command line, and their options
-# that take a value (`bash -o pipefail -c '...'`).
+# that take a value (`bash -euo pipefail -c '...'`). A `+o` reads as `-o`.
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
-SHELL_OPTIONS = {"-o", "+o", "-O", "+O"}
+SHELL_OPTIONS = {"-o", "-O", "--rcfile", "--init-file"}
 
 # How many `eval` or `-c` strings deep the guard reads. A string nested deeper
 # is allowed: it is the guard's own limit, and that never blocks work.
@@ -220,6 +227,7 @@ BACKSLASH_OR_NEWLINE = re.compile(r"\\(.)|\n", re.DOTALL)
 SEPARATORS = {"&&", "||", ";", ";;", "|", "(", ")", "{", "}", "&", "then", "do", "else",
               "if", "elif", "while", "until", "!"}
 REDIRECTS = {"<", ">", ">>", "<<", "<<<", "2>", "2>>", "&>", ">&"}
+FD_NUMBER = re.compile(r"[0-9]+")
 
 
 def tokenise(text: str) -> list[str]:
@@ -329,7 +337,12 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
 
 def simple_commands(tokens: list[str]) -> list[list[str]]:
     """The words of each command, split at the operators, with each redirect
-    and the file it names left out: that file is not a command."""
+    and the file it names left out: that file is not a command.
+
+    ⚠️ **And the number before a redirect**: shlex reads `2>/dev/null` as
+    `2`, `>`, `/dev/null`, so a command that started with one began with the
+    word `2`, and the docker after it was never at a command position.
+    """
     commands: list[list[str]] = [[]]
     skip_next = False
     for token in tokens:
@@ -337,6 +350,8 @@ def simple_commands(tokens: list[str]) -> list[list[str]]:
             skip_next = False
         elif token in REDIRECTS:
             skip_next = True
+            if commands[-1] and FD_NUMBER.fullmatch(commands[-1][-1]):
+                commands[-1].pop()
         elif token in SEPARATORS:
             commands.append([])
         else:
@@ -422,11 +437,9 @@ def shell_string(words: list[str]) -> str | None:
     index = 0
     while index < len(words) and words[index][:1] in ("-", "+"):
         word = words[index]
-        index += 1
-        if word in SHELL_OPTIONS:
-            index += 1
-        elif word[0] == "-" and not word.startswith("--") and "c" in word:
+        if word[0] == "-" and not word.startswith("--") and "c" in word:
             runs_string = True
+        index += option_width("-" + word[1:], SHELL_OPTIONS)
     return words[index] if runs_string and index < len(words) else None
 
 
@@ -457,8 +470,11 @@ def stack_option(word: str) -> tuple[str | None, str | None]:
 
 
 def stops(args: list[str]) -> bool:
-    """`rm -s`, `rm --stop`, or an `s` among short options (`rm -fsv`)."""
-    return any(arg == "--stop" or (arg.startswith("-") and not arg.startswith("--") and "s" in arg)
+    """`rm -s`, `rm --stop` or `--stop=true`, or an `s` among short options
+    (`rm -fsv`). `--stop=false` (or `0`, `f`) stops nothing."""
+    return any(arg == "--stop"
+               or (arg.startswith("--stop=") and arg[len("--stop="):].lower() not in {"false", "0", "f"})
+               or (arg.startswith("-") and not arg.startswith("--") and "s" in arg)
                for arg in args)
 
 
@@ -470,7 +486,7 @@ def judge_compose(words: list[str], config: dict[str, tuple[str, ...]], cwd: str
     -f` follows, and after `run <service>` every word is the container's own
     command. Read anywhere, `docker compose -p shop rm -s -f` looked scoped.
     """
-    named_project = False
+    project = ""
     files: list[str] = []
     subcommand = None
     index = 0
@@ -480,15 +496,20 @@ def judge_compose(words: list[str], config: dict[str, tuple[str, ...]], cwd: str
         if word in COMPOSE_SUBCOMMANDS:
             subcommand = word
             break
+        if word in COMPOSE_OPTIONS:
+            index += 1  # and its value
+            continue
         option, value = stack_option(word)
         if option is None:
-            continue  # one of compose's own flags, or a value of one
+            continue  # one of compose's own flags, or a word it does not know
         if value is None:
             value = words[index] if index < len(words) else ""
             index += 1
+        # ⚠️ An EMPTY name scopes nothing: with `-p ''` compose falls back to
+        # the folder's own project name, which is the live stack's.
         if option == "-p":
-            named_project = True
-        else:
+            project = value  # the last one wins, as in compose
+        elif value:
             files.append(value)
 
     if subcommand == "rm" and stops(words[index:]):
@@ -501,7 +522,7 @@ def judge_compose(words: list[str], config: dict[str, tuple[str, ...]], cwd: str
     # `docker-compose.yml`, whose `container_name:` keys are absolute and
     # ignore the project name entirely -- so the rename buys nothing and the
     # collision happens anyway.
-    if named_project and files:
+    if project and files:
         return protected(files, config, cwd)
     return (
         f"`docker compose {shown}` without BOTH `-p <name>-localtest` and "

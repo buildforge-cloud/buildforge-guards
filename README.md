@@ -29,7 +29,8 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
   kill | run | pause | scale | watch`, and `rm -s` (`rm --stop`), unless the
   command names **both** its own project and its own compose file **before
   the subcommand**: `-p <name> -f <file>`, `--project-name=<name>
-  --file=<file>`, or `-p<name> -f<file>`
+  --file=<file>`, or `-p<name> -f<file>`. An empty name (`-p ''`) names
+  nothing: compose falls back to the folder's own project name.
 - the old `docker-compose` command (with a hyphen), docker by its full path
   (`/usr/bin/docker`), and docker's own options before the subcommand
   (`docker --context prod compose up`)
