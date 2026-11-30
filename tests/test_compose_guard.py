@@ -115,6 +115,11 @@ HOLES = {
     "after until": "until PHRASE -d; do :; done",
     "after !": "! PHRASE -d",
     "a line after a here-string": "cat <<< hi\nPHRASE -d",
+    # The `;` put after each newline was read with a `(`, `|` or redirect
+    # right after it as ONE token (`;(`), which separates nothing.
+    "a later line that starts with (": "echo hi\n(PHRASE -d)",
+    "a later line that starts with |": "echo hi\n| PHRASE -d",
+    "a later line that starts with a redirect": "echo hi\n>log PHRASE -d",
 }
 
 # And what those fixes must leave alone.
@@ -124,6 +129,7 @@ NOT_HOLES = {
     "two read-only composes": "docker compose ps && docker compose logs api",
     "a comment line that mentions the phrase": "# never run PHRASE here\nls",
     "a quoted string over two lines that mentions it": "echo 'first line\nPHRASE'",
+    "a quoted second line that starts with (": "echo 'first line\n(PHRASE -d)'",
 }
 
 

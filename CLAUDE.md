@@ -1,0 +1,22 @@
+# buildforge-guards
+
+Claude Code guards: one stdlib Python hook per file in `guards/`, each with its
+own tests. See README.md for what each guard does.
+
+- **Tests**: `python3 -m unittest discover -s tests`. Standard library only, for
+  the guards and the tests alike: no pytest, no packages, so a stranger can run
+  them with nothing installed.
+- **CI**: `.github/workflows/test.yml` has one job with the id `test`, because
+  the merge check reads that check name. It runs on GitHub's `ubuntu-latest`
+  only, never on a self-hosted runner: the repo is meant to go public, and a
+  test pins this.
+- **Versions**: each guard has a `__version__`. A release is a tag (`v0.1.0`)
+  made after the merge, never from a PR.
+- **Fail open**: a guard's own trouble (bad input, an exception) allows the
+  command and never blocks it. A config (`.claude/guards.json`, one section
+  per guard) can only add refusals. A config the guard cannot use is ignored,
+  so the default rule still holds.
+- **README snippets are tested**: the tests run the README's install snippets
+  exactly as written. If you change a snippet, change its test in the same PR.
+- **No names of ours** in any file: no project, container, host, person or
+  ticket number. The repo goes public after review.

@@ -50,7 +50,7 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 # Where a project tunes this guard, relative to its root.
 CONFIG = Path(".claude") / "guards.json"
@@ -189,9 +189,14 @@ def end_lines(text: str) -> str:
     AFTER the newline, where shlex's comment reading (which eats the newline)
     cannot swallow it. Backslash pairs are taken left to right, so `\\\\` at a
     line's end is an escaped backslash and the newline still ends the command.
+
+    ⚠️ **A space after the `;`, always.** With `punctuation_chars=True` shlex
+    reads a run of operator characters as ONE token, so a line that starts
+    with `(`, `|` or a redirect turned `;` and it into `;(`, which is no
+    separator, and that line's command was never at a command position.
     """
     return BACKSLASH_OR_NEWLINE.sub(
-        lambda match: "\n;" if match.group(0) == "\n" else " " if match.group(1) == "\n" else match.group(0),
+        lambda match: "\n; " if match.group(0) == "\n" else " " if match.group(1) == "\n" else match.group(0),
         text,
     )
 
