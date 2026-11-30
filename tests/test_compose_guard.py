@@ -197,9 +197,7 @@ GAPS = {
     # The same command under its other name.
     "docker container run": "docker container run -d nginx",
     "docker container create": "docker container create nginx",
-    "docker container start": "docker container start shop_api",
     "docker create": "docker create nginx",
-    "docker start": "docker start shop_api",
     # A string that a shell or eval runs.
     "bash -c": "bash -c 'docker compose up -d'",
     "sh -c": 'sh -c "docker compose up -d"',
@@ -283,6 +281,10 @@ GAPS_LEFT_ALONE = {
         "docker compose -pshop-localtest -fdocker-compose.local.yml up -d"),
     "-p= and -f=": "docker compose -p=shop-localtest -f=docker-compose.local.yml up -d",
     "a restart run inside a container": "docker compose exec web restart",
+    # Starting an existing container recreates nothing, and a stop, restore,
+    # start sequence must be able to finish.
+    "docker start": "docker start shop_api",
+    "docker container start": "docker container start shop_api",
     # Removing stopped containers stops nothing.
     "compose rm": "docker compose rm",
     "compose rm -f": "docker compose rm -f",
@@ -742,18 +744,19 @@ class TheReadme(InAProject):
         done = self.run_entry("ls")
         self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
 
-    def test_what_it_says_is_allowed_today_is_allowed(self):
-        """⚠️ The list of what the guard does not catch is a claim about the
-        code: each docker command it names must still be allowed, so a fix
-        that closes one fails here until the README says so."""
+    def test_each_docker_command_it_says_it_allows_is_allowed(self):
+        """⚠️ Both lists are claims about the code: what it allows on purpose,
+        and what it does not catch yet. Each docker command either names must
+        be allowed, so a change to the rule fails here until the README says so."""
         text = README.read_text(encoding="utf-8")
-        listing = text.split("These are allowed today:\n", 1)[1].lstrip("\n").split("\n\n", 1)[0]
-        spans = [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", listing)]
-        commands = [span for span in spans if span.split()[:1] in (["docker"], ["docker-compose"])]
-        self.assertTrue(commands, "the README lists no docker command as allowed today")
-        for command in commands:
-            with self.subTest(command=command):
-                self.assertIsNone(verdict(command), f"the README says {command!r} is allowed; it is denied")
+        for intro in ("It allows:", "These are allowed today:"):
+            listing = text.split(intro + "\n", 1)[1].lstrip("\n").split("\n\n", 1)[0]
+            spans = [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", listing)]
+            commands = [span for span in spans if span.split()[:1] in (["docker"], ["docker-compose"])]
+            self.assertTrue(commands, f"the README lists no docker command after {intro!r}")
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertIsNone(verdict(command), f"the README says {command!r} is allowed; it is denied")
 
     def test_the_config_example_is_one_the_guard_reads(self):
         examples = [block for block in readme_blocks("json") if '"compose_guard"' in block]

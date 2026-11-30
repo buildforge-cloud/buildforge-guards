@@ -23,8 +23,8 @@ database volume refused.
 
 The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
 
-- `docker run`, `docker create` and `docker start`, also written as
-  `docker container run | create | start`
+- `docker run` and `docker create`, also written as `docker container run |
+  create`
 - `docker compose up | down | start | restart | create | recreate | stop |
   kill | run | pause | scale | watch`, and `rm -s` (`rm --stop`), unless the
   command names **both** its own project and its own compose file **before
@@ -51,6 +51,9 @@ It allows:
 - `docker exec`, `docker cp`, `docker build`, and `docker compose exec`
   (`docker compose exec web restart` restarts nothing on the host)
 - `docker compose rm` without `-s`: it removes stopped containers only
+- `docker start` and `docker container start`: they start a container that
+  already exists and recreate nothing, so a stop, restore, start sequence
+  can finish
 - text that only mentions the command: a commit message, a heredoc body, a
   quoted string, a `grep` pattern
 
@@ -65,8 +68,7 @@ It does not catch everything. These are allowed today:
 - `-p` and `-f` naming your real compose file (`-p x -f docker-compose.yml`),
   unless `.claude/guards.json` lists that file (see below)
 - `docker stop`, `docker kill`, `docker restart` and `docker rm -f` on a
-  container by name: outside compose, only `run`, `create` and `start` are
-  guarded
+  container by name: outside compose, only `run` and `create` are guarded
 - a command behind a program the list above does not name, such as `doas`,
   `ionice` or `flock`
 - a command inside a string another program runs, such as `ssh host '...'`,

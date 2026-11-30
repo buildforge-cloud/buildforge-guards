@@ -34,6 +34,9 @@ is a rule that holds until the one turn you are thinking about something else.
 - **`docker exec`, `docker cp`, `docker build`, `docker compose exec`, and
   `docker compose rm` without `-s`.** Attaching to a container, building an
   image or removing a stopped one changes nothing about what is running.
+- **`docker start` and `docker container start`.** They start a container
+  that already exists and recreate nothing; a stop, restore, start sequence
+  must be able to finish.
 
 ## What it reads through
 
@@ -91,8 +94,10 @@ COMPOSE_OPTIONS = {"--ansi", "--env-file", "--parallel", "--profile", "--progres
                    "--project-directory", "--workdir", "-c", "--context", "-H", "--host",
                    "--log-level", "--tlscacert", "--tlscert", "--tlskey"}
 
-# `docker <these>` and `docker container <these>` create or start a container.
-DOCKER_STARTS = {"run", "create", "start"}
+# `docker <these>` and `docker container <these>` create a container. ⚠️ Not
+# `start`: it starts a container that already exists and recreates nothing,
+# and a stop, restore, start sequence must be able to finish.
+DOCKER_CREATES = {"run", "create"}
 
 # ⚠️ **The options that take a value, for each program that runs the command
 # after it.** Unless the value is skipped with its option, `sudo -u root docker
@@ -449,8 +454,8 @@ def judge_docker(words: list[str], config: dict[str, tuple[str, ...]], cwd: str 
     if words[:1] == ["compose"]:
         return judge_compose(words[1:], config, cwd)
     name = words[:2] if words[:1] == ["container"] else words[:1]
-    if name and name[-1] in DOCKER_STARTS:
-        return f"`docker {' '.join(name)}` creates or starts a container on a machine that may run live ones."
+    if name and name[-1] in DOCKER_CREATES:
+        return f"`docker {' '.join(name)}` creates a container on a machine that may run live ones."
     return None
 
 
