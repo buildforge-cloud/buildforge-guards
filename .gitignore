@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+# Claude Code's own worktrees inside a clone.
+.claude/worktrees/
