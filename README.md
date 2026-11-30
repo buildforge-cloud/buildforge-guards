@@ -25,10 +25,11 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
 
 - `docker run ...`
 - `docker compose up | down | start | restart | create | recreate`, unless the
-  command names **both** its own project (`-p`) and its own compose file
-  (`-f`)
+  command names **both** its own project and its own compose file, written
+  as `-p <name> -f <file>` (or `--project-name <name> --file <file>`)
 - the same command hidden after another one, as in `cd app && docker compose up -d`,
-  `echo hi; docker compose up`, or behind `sudo` or `VAR=x`
+  `echo hi; docker compose up`, `if docker compose up; then ...`, on a later
+  line of a multi-line call, or behind `sudo` or `VAR=x`
 
 It allows:
 
@@ -46,10 +47,18 @@ or anything goes wrong inside the guard, the command is allowed.
 
 It does not catch everything. These are allowed today:
 
-- the old `docker-compose` command (with a hyphen) and `docker container run`
+- `docker compose stop`, `kill`, `rm` and `run`: only the six commands above
+  are guarded
+- `-p` and `-f` naming your real compose file (`-p x -f docker-compose.yml`),
+  unless `.claude/guards.json` lists that file (see below)
+- the old `docker-compose` command (with a hyphen), `docker container run`,
+  and docker's global options before the command (`docker --context prod compose up`)
 - a command inside a string another program runs, such as `bash -c '...'` or
   `ssh host '...'`
 - commands you run yourself: it sees only the agent's Bash calls
+
+And it denies one correct form: `--project-name=<name>` and `--file=<file>`,
+with an `=`, are not read as scoping the stack. Write them as two words.
 
 ### Install by hand
 
@@ -111,7 +120,9 @@ protection in `.claude/guards.json`:
   with `-p`.
 - `protected_containers`: container names that are live. A scoped stack is
   denied if its `-f` file sets `container_name:` to one of them, because `-p`
-  does not rename a fixed name.
+  does not rename a fixed name. The file is read from the folder the session
+  is in. A `cd` earlier in the same command is not followed, and a file the
+  guard cannot read is allowed.
 
 The config can only add refusals. A config the guard cannot use (broken JSON,
 or a list that is not a list of strings) is ignored, and the rule above still

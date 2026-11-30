@@ -100,8 +100,14 @@ def load_config(project: str) -> dict[str, tuple[str, ...]]:
 
 def container_names(path: Path) -> set[str]:
     """Each `container_name:` a compose file sets; none if it cannot be read,
-    since compose cannot start a stack from that file either."""
+    since compose cannot start a stack from that file either.
+
+    ⚠️ A regular file only: opening a named pipe waits for a writer that
+    never comes, and a device like /dev/zero never ends.
+    """
     try:
+        if not path.is_file():
+            return set()
         with path.open(encoding="utf-8", errors="replace") as handle:
             return {match.group(2) for line in handle if (match := CONTAINER_NAME.match(line))}
     except OSError:
@@ -145,9 +151,15 @@ def deny(reason: str) -> None:
     sys.exit(0)
 
 
-HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+# `<<EOF`, `<<-'EOF'`; never the `<<<` of a here-string, which has no body.
+HEREDOC = re.compile(r"(?<!<)<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+# A backslash and the character it escapes (a newline too), or a bare newline.
+BACKSLASH_OR_NEWLINE = re.compile(r"\\(.)|\n", re.DOTALL)
 
-SEPARATORS = {"&&", "||", ";", ";;", "|", "(", ")", "{", "}", "&", "then", "do", "else"}
+# Each starts a new command. ⚠️ `if`, `elif`, `while`, `until` and `!` too:
+# the command they test runs as surely as one after `then`.
+SEPARATORS = {"&&", "||", ";", ";;", "|", "(", ")", "{", "}", "&", "then", "do", "else",
+              "if", "elif", "while", "until", "!"}
 REDIRECTS = {"<", ">", ">>", "<<", "<<<", "2>", "2>>", "&>", ">&"}
 PREFIXES = {"sudo", "time", "nohup", "setsid", "env", "exec", "xargs"}
 
@@ -162,9 +174,26 @@ def tokenise(text: str) -> list[str]:
     `;`, `&&` and `|` their own tokens, and it is the whole reason this is a
     function rather than one call.
     """
-    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(end_lines(text), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     return list(lexer)
+
+
+def end_lines(text: str) -> str:
+    """Put a `;` after each newline, and join each backslash-newline.
+
+    ⚠️ **shlex reads a newline as plain whitespace**, so `echo hi`, newline,
+    `docker compose up -d` came back as ONE command, and the second line was
+    never at a command position. A `;` that lands inside quotes stays inside
+    that one token, as data, so quotes need no tracking here. The `;` goes
+    AFTER the newline, where shlex's comment reading (which eats the newline)
+    cannot swallow it. Backslash pairs are taken left to right, so `\\\\` at a
+    line's end is an escaped backslash and the newline still ends the command.
+    """
+    return BACKSLASH_OR_NEWLINE.sub(
+        lambda match: "\n;" if match.group(0) == "\n" else " " if match.group(1) == "\n" else match.group(0),
+        text,
+    )
 
 
 def strip_heredocs(command: str) -> str:
@@ -271,15 +300,21 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
                 if not flag.startswith("-")
                 and (index == 0 or flags[index - 1] not in {"-p", "--project-name", "-f", "--file"})
             ]
+            # ⚠️ `continue`, never `return None`: an allowed command answers
+            # for itself only. A `return` here let `docker compose ps &&
+            # docker compose up -d` through, unread past its first command.
             if not any(word in DESTRUCTIVE_COMPOSE for word in subcommands):
-                return None
+                continue
             # ⚠️ BOTH, not either. A `-p` alone still reads the real
             # `docker-compose.yml`, whose `container_name:` keys are absolute
             # and ignore the project name entirely -- so the rename buys
             # nothing and the collision happens anyway.
             if named_project and named_file:
                 files = [flags[i + 1] for i, flag in enumerate(flags[:-1]) if flag in {"-f", "--file"}]
-                return protected(files, config or {}, cwd)
+                reason = protected(files, config or {}, cwd)
+                if reason:
+                    return reason
+                continue
             return (
                 "`docker compose "
                 + " ".join(subcommands[:1])

@@ -97,6 +97,54 @@ ALLOWED_REGRESSIONS = {
 }
 
 
+# ⚠️ **The starter's copy of the guard ALLOWED each of these** (self-review of
+# #2, issue #1 Question 4): the rule already denies the command, but the guard
+# never looked at it. PHRASE is assembled as above.
+HOLES = {
+    "a command on the next line": "echo hi\nPHRASE -d",
+    "a second compose on the next line": "docker compose ps\nPHRASE -d",
+    "a line after a comment with an apostrophe": "echo hi # don't\nPHRASE -d",
+    "a command joined by a backslash-newline": "docker compose \\\n  up -d",
+    "a line after an escaped backslash at a line's end": "echo \\\\\nPHRASE -d",
+    "a compose after a read-only compose": "docker compose ps && PHRASE -d",
+    "a compose after a scoped stack": (
+        "docker compose -p shop-localtest -f docker-compose.local.yml up -d; PHRASE -d"),
+    "after if": "if PHRASE -d; then echo ok; fi",
+    "after elif": "if false; then :; elif PHRASE -d; then :; fi",
+    "after while": "while docker run x; do sleep 1; done",
+    "after until": "until PHRASE -d; do :; done",
+    "after !": "! PHRASE -d",
+    "a line after a here-string": "cat <<< hi\nPHRASE -d",
+}
+
+# And what those fixes must leave alone.
+NOT_HOLES = {
+    "a scoped stack continued on the next line": (
+        "docker compose \\\n  -p shop-localtest -f docker-compose.local.yml up -d"),
+    "two read-only composes": "docker compose ps && docker compose logs api",
+    "a comment line that mentions the phrase": "# never run PHRASE here\nls",
+    "a quoted string over two lines that mentions it": "echo 'first line\nPHRASE'",
+}
+
+
+class TheHolesTheStarterHad(unittest.TestCase):
+    def test_each_is_denied(self):
+        for label, template in HOLES.items():
+            command = template.replace("PHRASE", "docker " + "compose up")
+            with self.subTest(label=label):
+                self.assertIsNotNone(verdict(command), f"{label}: was allowed\n{command}")
+
+    def test_a_continued_line_is_named_as_one_command(self):
+        reason = verdict("docker compose \\\n  up -d") or ""
+        self.assertIn("`docker compose up`", reason)
+
+    def test_what_the_fixes_leave_alone_is_allowed(self):
+        for label, template in NOT_HOLES.items():
+            command = template.replace("PHRASE", "docker " + "compose up")
+            with self.subTest(label=label):
+                self.assertIsNone(verdict(command), f"{label}: was denied\n{command}")
+
+
 class TheRule(unittest.TestCase):
     """The rule with no config: what the guard refuses out of the box."""
 
@@ -370,6 +418,13 @@ class ProtectedContainers(InAProject):
                    "tool_input": {"command": SCOPED.format(file=self.LOCAL)}}
         answer = answer_of(run_guard(payload, cwd=self.elsewhere, project=self.project))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named pipes are POSIX")
+    def test_a_named_pipe_is_not_read(self):
+        """⚠️ Opening a pipe waits for a writer that never comes: the hook
+        would hang until the harness kills it, on every such call."""
+        os.mkfifo(self.project / "pipe.yml")
+        self.assertAllowed(SCOPED.format(file="pipe.yml"))
 
     def test_a_file_it_cannot_read_is_allowed(self):
         """compose fails on a file it cannot read too, so nothing is recreated."""
