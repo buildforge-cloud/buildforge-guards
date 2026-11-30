@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deny `docker compose up` and `docker run` where they would recreate live containers.
+"""Deny the docker commands that would recreate, stop or start live containers.
 
 A Claude Code `PreToolUse` hook on `Bash`. Stdlib only: copy the file, wire
 it, done (README.md).
@@ -25,13 +25,22 @@ is a rule that holds until the one turn you are thinking about something else.
 ## What it allows, on purpose
 
 - **A project-scoped local stack**: `docker compose -p <name>-localtest -f
-  docker-compose.local.yml ...`. Both a `-p` and a `-f` means the author has
-  thought about the collision, which is the whole ask.
+  docker-compose.local.yml ...`. Both a `-p` and a `-f`, before the
+  subcommand, means the author has thought about the collision, which is the
+  whole ask.
 - **Everything read-only**: `ps`, `logs`, `inspect`, `images`, `stats`,
   `config`, `version`. Those are how you find out what is running, which is
   what you should do before anything else.
-- **`docker exec`, `docker cp`, `docker build`.** Attaching to a container or
-  building an image changes nothing about what is running.
+- **`docker exec`, `docker cp`, `docker build`, `docker compose exec`, and
+  `docker compose rm` without `-s`.** Attaching to a container, building an
+  image or removing a stopped one changes nothing about what is running.
+
+## What it reads through
+
+The command behind `sudo`, `timeout`, `nice` and the other WRAPPERS, with
+their options; `docker-compose` and a docker named by its full path; docker's
+own options before its subcommand; and the string a shell's `-c` or `eval`
+runs, read as a command line of its own.
 
 ## What it will never do
 
@@ -50,7 +59,7 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 # Where a project tunes this guard, relative to its root.
 CONFIG = Path(".claude") / "guards.json"
@@ -59,8 +68,58 @@ LISTS = ("protected_compose_files", "protected_containers")
 # `container_name: x`, `container_name: "x"`, with or without a comment after.
 CONTAINER_NAME = re.compile(r"""^\s*container_name\s*:\s*(["']?)([^"'\s#]+)\1""")
 
-# The subcommands that CREATE or DESTROY running containers.
-DESTRUCTIVE_COMPOSE = {"up", "down", "start", "restart", "recreate", "create"}
+# The compose subcommands that create, start, stop, freeze or remove running
+# containers. `watch` starts the stack before it watches, and `rm` is here
+# only with `-s` (see `stops`): without it, it removes stopped ones only.
+DESTRUCTIVE_COMPOSE = {"up", "down", "start", "restart", "recreate", "create",
+                       "stop", "kill", "run", "pause", "scale", "watch"}
+
+# ⚠️ **Every compose subcommand, because the FIRST of these after `compose` is
+# the one that runs**, and the words after it are its own: `docker compose exec
+# web restart` restarts nothing on the host. A word that is none of these (the
+# value of an option like `--env-file .env`) is passed over, so an option this
+# file does not know cannot hide the `up` after it.
+COMPOSE_SUBCOMMANDS = DESTRUCTIVE_COMPOSE | {
+    "alpha", "attach", "bridge", "build", "commit", "config", "cp", "events", "exec",
+    "export", "help", "images", "logs", "ls", "port", "ps", "publish", "pull", "push",
+    "rm", "stats", "top", "unpause", "version", "viz", "volumes", "wait",
+}
+
+# `docker <these>` and `docker container <these>` create or start a container.
+DOCKER_STARTS = {"run", "create", "start"}
+
+# ⚠️ **The options that take a value, for each program that runs the command
+# after it.** Unless the value is skipped with its option, `sudo -u root docker
+# ...` reads `root` as the command and never reaches docker. From each
+# program's manual; `timeout` also takes its duration before the command.
+WRAPPERS = {
+    "sudo": {"-u", "--user", "-g", "--group", "-U", "--other-user", "-C", "--close-from",
+             "-D", "--chdir", "-R", "--chroot", "-r", "--role", "-t", "--type",
+             "-T", "--command-timeout", "-p", "--prompt", "-c", "--login-class"},
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "stdbuf": {"-i", "--input", "-o", "--output", "-e", "--error"},
+    "time": {"-f", "--format", "-o", "--output"},
+    "exec": {"-a"},
+    "xargs": {"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args",
+              "-P", "--max-procs", "-s", "--max-chars"},
+    "command": set(),
+    "nohup": set(),
+    "setsid": set(),
+}
+# docker's own options before its subcommand that take a value (`docker --context prod compose up`).
+DOCKER_OPTIONS = {"-c", "--context", "--config", "-H", "--host", "-l", "--log-level",
+                  "--tlscacert", "--tlscert", "--tlskey"}
+
+# The shells whose `-c '<string>'` runs a command line, and their options
+# that take a value (`bash -o pipefail -c '...'`).
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+SHELL_OPTIONS = {"-o", "+o", "-O", "+O"}
+
+# How many `eval` or `-c` strings deep the guard reads. A string nested deeper
+# is allowed: it is the guard's own limit, and that never blocks work.
+NESTING = 8
 
 ADVICE = (
     "If this machine also runs live containers from this project's compose file, "
@@ -161,7 +220,6 @@ BACKSLASH_OR_NEWLINE = re.compile(r"\\(.)|\n", re.DOTALL)
 SEPARATORS = {"&&", "||", ";", ";;", "|", "(", ")", "{", "}", "&", "then", "do", "else",
               "if", "elif", "while", "until", "!"}
 REDIRECTS = {"<", ">", ">>", "<<", "<<<", "2>", "2>>", "&>", ">&"}
-PREFIXES = {"sudo", "time", "nohup", "setsid", "env", "exec", "xargs"}
 
 
 def tokenise(text: str) -> list[str]:
@@ -229,12 +287,14 @@ def strip_heredocs(command: str) -> str:
     return "\n".join(kept)
 
 
-def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd: str | None = None) -> str | None:
+def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd: str | None = None,
+            depth: int = 0) -> str | None:
     """The reason to deny, or None to allow.
 
     `config` is `load_config`'s answer (none: the rule alone); `cwd` is the
     folder the command runs in, where a relative `-f` file is read from
-    (None: this process's own).
+    (None: this process's own). `depth` counts the `eval` and `-c` strings
+    this one sits inside (see NESTING).
 
     ⚠️ **Tokenise the WHOLE command once, then look for `docker` in a COMMAND
     POSITION -- never split the raw string on newlines or semicolons.** The
@@ -247,85 +307,206 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
     `shlex` is what fixes it. A quoted argument comes back as ONE token
     however many newlines and semicolons it contains, so the phrase inside a
     string can never look like a command; shell operators are unquoted, so
-    they survive as separate tokens and still separate commands.
+    they survive as separate tokens and still separate commands. A string is
+    read as a command line only where a shell runs it: `bash -c` and `eval`.
     """
+    if depth > NESTING:
+        return None
     try:
         tokens = tokenise(strip_heredocs(command))
     except ValueError:
         # Unbalanced quotes, usually a partial command. Fail open.
         return None
+    for words in simple_commands(tokens):
+        # ⚠️ Each command answers for itself only, and the first refusal
+        # wins: an allowed `docker compose ps` must not end the reading of
+        # the `docker compose up -d` after it.
+        reason = judge(words, config or {}, cwd, depth)
+        if reason:
+            return reason
+    return None
 
-    starts: list[int] = []
-    expecting = True
+
+def simple_commands(tokens: list[str]) -> list[list[str]]:
+    """The words of each command, split at the operators, with each redirect
+    and the file it names left out: that file is not a command."""
+    commands: list[list[str]] = [[]]
     skip_next = False
-    for index, token in enumerate(tokens):
+    for token in tokens:
         if skip_next:
             skip_next = False
-            continue
-        if token in REDIRECTS:
-            # The next token is a FILENAME, not a command.
+        elif token in REDIRECTS:
             skip_next = True
-            continue
-        if token in SEPARATORS:
-            expecting = True
-            continue
-        if expecting:
-            starts.append(index)
-            expecting = False
+        elif token in SEPARATORS:
+            commands.append([])
+        else:
+            commands[-1].append(token)
+    return [words for words in commands if words]
 
-    for start in starts:
-        words = tokens[start:]
-        # Skip a leading env assignment or a `sudo`/`time`-style prefix.
-        while words and "=" in words[0] and not words[0].startswith("-"):
-            words = words[1:]
-        while words and words[0] in PREFIXES:
-            words = words[1:]
-        if not words or words[0] != "docker":
-            continue
 
-        # Stop at the next separator: a later command's flags are not ours.
-        rest: list[str] = []
-        for word in words[1:]:
-            if word in SEPARATORS:
-                break
-            rest.append(word)
-        if not rest:
-            continue
+def program(word: str) -> str:
+    """`/usr/bin/docker` is `docker`."""
+    return os.path.basename(word)
 
-        if rest[0] == "run":
-            return "`docker run` starts a container on a machine that may run live ones."
 
-        if rest[0] == "compose":
-            flags = rest[1:]
-            named_project = any(flag in {"-p", "--project-name"} for flag in flags)
-            named_file = any(flag in {"-f", "--file"} for flag in flags)
-            subcommands = [
-                flag
-                for index, flag in enumerate(flags)
-                if not flag.startswith("-")
-                and (index == 0 or flags[index - 1] not in {"-p", "--project-name", "-f", "--file"})
-            ]
-            # ⚠️ `continue`, never `return None`: an allowed command answers
-            # for itself only. A `return` here let `docker compose ps &&
-            # docker compose up -d` through, unread past its first command.
-            if not any(word in DESTRUCTIVE_COMPOSE for word in subcommands):
-                continue
-            # ⚠️ BOTH, not either. A `-p` alone still reads the real
-            # `docker-compose.yml`, whose `container_name:` keys are absolute
-            # and ignore the project name entirely -- so the rename buys
-            # nothing and the collision happens anyway.
-            if named_project and named_file:
-                files = [flags[i + 1] for i, flag in enumerate(flags[:-1]) if flag in {"-f", "--file"}]
-                reason = protected(files, config or {}, cwd)
-                if reason:
-                    return reason
-                continue
-            return (
-                "`docker compose "
-                + " ".join(subcommands[:1])
-                + "` without BOTH `-p <name>-localtest` and `-f docker-compose.local.yml`."
-            )
+def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None, depth: int) -> str | None:
+    """The reason to deny one command, or None."""
+    words = unwrap(words)
+    if not words:
+        return None
+    name = program(words[0])
+    if name in SHELLS:
+        string = shell_string(words[1:])
+        return None if string is None else verdict(string, config, cwd, depth + 1)
+    if name == "eval":
+        # eval joins its words with spaces and runs the result.
+        return verdict(" ".join(words[1:]), config, cwd, depth + 1)
+    if name == "docker-compose":
+        return judge_compose(words[1:], config, cwd)
+    if name == "docker":
+        return judge_docker(words[1:], config, cwd)
     return None
+
+
+def unwrap(words: list[str]) -> list[str]:
+    """The command itself: past each `VAR=x`, and each wrapper (`sudo -E`,
+    `timeout 60`, `nice -n 5`) with its options, however they are stacked."""
+    while words:
+        if "=" in words[0] and not words[0].startswith("-"):
+            words = words[1:]
+            continue
+        name = program(words[0])
+        if name not in WRAPPERS:
+            return words
+        start = 1 + options_width(words[1:], WRAPPERS[name])
+        if name == "timeout":
+            start += 1  # its duration
+        words = words[start:]
+    return words
+
+
+def options_width(words: list[str], with_values: set[str]) -> int:
+    """How many of `words` are options, and the values they take, before the
+    first word that is not one. A `--` ends the options and is counted."""
+    index = 0
+    while index < len(words) and words[index].startswith("-"):
+        word = words[index]
+        if word == "--":
+            return index + 1
+        index += option_width(word, with_values)
+    return index
+
+
+def option_width(word: str, with_values: set[str]) -> int:
+    """2 when the option's value is the next word, else 1.
+
+    ⚠️ **Short options can share one dash, and the value can be attached**:
+    in `-Eu root` the `u` takes `root`, but in `-uroot` the `u` took `root`
+    already. So the first letter that takes a value decides: the rest of the
+    word is its value, or the next word is when nothing is left.
+    """
+    if word in with_values:
+        return 2
+    if word.startswith("--"):
+        return 1  # a flag, or `--name=value`
+    for position, letter in enumerate(word[1:], 1):
+        if "-" + letter in with_values:
+            return 2 if position == len(word) - 1 else 1
+    return 1
+
+
+def shell_string(words: list[str]) -> str | None:
+    """The string `bash -c '<string>'` runs, or None when the shell runs a
+    script file or reads its input instead."""
+    runs_string = False
+    index = 0
+    while index < len(words) and words[index][:1] in ("-", "+"):
+        word = words[index]
+        index += 1
+        if word in SHELL_OPTIONS:
+            index += 1
+        elif word[0] == "-" and not word.startswith("--") and "c" in word:
+            runs_string = True
+    return words[index] if runs_string and index < len(words) else None
+
+
+def judge_docker(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None) -> str | None:
+    """`docker <words>`: past docker's own options to its subcommand."""
+    words = words[options_width(words, DOCKER_OPTIONS):]
+    if words[:1] == ["compose"]:
+        return judge_compose(words[1:], config, cwd)
+    name = words[:2] if words[:1] == ["container"] else words[:1]
+    if name and name[-1] in DOCKER_STARTS:
+        return f"`docker {' '.join(name)}` creates or starts a container on a machine that may run live ones."
+    return None
+
+
+def stack_option(word: str) -> tuple[str | None, str | None]:
+    """(`-p` or `-f`, and its value) for each way compose takes them: `-p x`,
+    `-px`, `-p=x`, `--project-name x` and `--project-name=x`. The value is
+    None when it is the next word, and the option None for any other word."""
+    for short, long in (("-p", "--project-name"), ("-f", "--file")):
+        if word in (short, long):
+            return short, None
+        if word.startswith(long + "="):
+            return short, word[len(long) + 1:]
+        if word.startswith(short) and not word.startswith("--"):
+            value = word[len(short):]
+            return short, value[1:] if value.startswith("=") else value
+    return None, None
+
+
+def stops(args: list[str]) -> bool:
+    """`rm -s`, `rm --stop`, or an `s` among short options (`rm -fsv`)."""
+    return any(arg == "--stop" or (arg.startswith("-") and not arg.startswith("--") and "s" in arg)
+               for arg in args)
+
+
+def judge_compose(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None) -> str | None:
+    """`docker compose <words>`, or `docker-compose <words>`.
+
+    ⚠️ **`-p` and `-f` scope the stack only BEFORE the subcommand.** After it
+    they mean other things: `run -p` publishes a port, `rm -f` forces, `logs
+    -f` follows, and after `run <service>` every word is the container's own
+    command. Read anywhere, `docker compose -p shop rm -s -f` looked scoped.
+    """
+    named_project = False
+    files: list[str] = []
+    subcommand = None
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word in COMPOSE_SUBCOMMANDS:
+            subcommand = word
+            break
+        option, value = stack_option(word)
+        if option is None:
+            continue  # one of compose's own flags, or a value of one
+        if value is None:
+            value = words[index] if index < len(words) else ""
+            index += 1
+        if option == "-p":
+            named_project = True
+        else:
+            files.append(value)
+
+    if subcommand == "rm" and stops(words[index:]):
+        shown = "rm -s"
+    elif subcommand in DESTRUCTIVE_COMPOSE:
+        shown = subcommand
+    else:
+        return None
+    # ⚠️ BOTH, not either. A `-p` alone still reads the real
+    # `docker-compose.yml`, whose `container_name:` keys are absolute and
+    # ignore the project name entirely -- so the rename buys nothing and the
+    # collision happens anyway.
+    if named_project and files:
+        return protected(files, config, cwd)
+    return (
+        f"`docker compose {shown}` without BOTH `-p <name>-localtest` and "
+        f"`-f docker-compose.local.yml` before `{subcommand}`."
+    )
 
 
 def main() -> int:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -149,6 +150,201 @@ class TheHolesAnEarlierVersionHad(unittest.TestCase):
             command = template.replace("PHRASE", "docker " + "compose up")
             with self.subTest(label=label):
                 self.assertIsNone(verdict(command), f"{label}: was denied\n{command}")
+
+
+# ⚠️ **0.1.1 ALLOWED each of these, and listed them in the README as what it
+# does not catch.** Each starts, stops or freezes a live container.
+GAPS = {
+    # The compose subcommands that change a running stack, besides up.
+    "compose stop": "docker compose stop",
+    "compose stop of one service": "docker compose stop api",
+    "compose kill": "docker compose kill",
+    "compose rm -s": "docker compose rm -s",
+    "compose rm --stop": "docker compose rm --stop -f",
+    "compose rm with s in a cluster": "docker compose rm -fsv",
+    "compose run": "docker compose run --rm api ls",
+    "compose pause": "docker compose pause",
+    "compose scale": "docker compose scale api=2",
+    "compose watch": "docker compose watch",
+    # docker by another name.
+    "the hyphenated docker-compose": "docker-compose up -d",
+    "docker-compose by full path": "/usr/local/bin/docker-compose up -d",
+    "docker by full path": "/usr/bin/docker compose up -d",
+    "docker run by full path": "/usr/bin/docker run nginx",
+    # A wrapper that runs the command after it, and the wrapper's own options.
+    "sudo -E": "sudo -E docker compose up -d",
+    "sudo VAR=1": "sudo DB_PASSWORD=x docker compose up -d",
+    "sudo -u and its user": "sudo -u root docker compose up -d",
+    "sudo -Eu and its user": "sudo -Eu root docker compose up -d",
+    "sudo -uroot, the user attached": "sudo -uroot docker compose up -d",
+    "sudo --": "sudo -- docker compose up -d",
+    "sudo by full path": "/usr/bin/sudo docker compose up -d",
+    "timeout and its duration": "timeout 600 docker compose up -d",
+    "timeout with a signal": "timeout -s KILL 10m docker compose up -d",
+    "nice": "nice docker compose up -d",
+    "nice -n and its value": "nice -n 10 docker compose up -d",
+    "command": "command docker compose up -d",
+    "stdbuf with its mode attached": "stdbuf -oL docker compose up -d",
+    "stdbuf with its mode apart": "stdbuf -o L docker compose up -d",
+    "env -i": "env -i docker compose up -d",
+    "wrappers stacked": "sudo -E timeout 600 nice -n 5 docker compose up -d",
+    # docker's own options before the subcommand.
+    "docker --context": "docker --context prod compose up -d",
+    "docker --context=": "docker --context=prod compose up -d",
+    "docker -H": "docker -H ssh://deploy@host compose up -d",
+    "docker --log-level before run": "docker --log-level debug run nginx",
+    "docker -D": "docker -D compose up -d",
+    # The same command under its other name.
+    "docker container run": "docker container run -d nginx",
+    "docker container create": "docker container create nginx",
+    "docker container start": "docker container start shop_api",
+    "docker create": "docker create nginx",
+    "docker start": "docker start shop_api",
+    # A string that a shell or eval runs.
+    "bash -c": "bash -c 'docker compose up -d'",
+    "sh -c": 'sh -c "docker compose up -d"',
+    "zsh -c": "zsh -c 'docker compose up -d'",
+    "dash -c": "dash -c 'docker compose up -d'",
+    "ksh -c": "ksh -c 'docker compose up -d'",
+    "bash -lc": "bash -lc 'docker compose up -d'",
+    "bash -o pipefail -c": "bash -o pipefail -c 'docker compose up -d'",
+    "bash +o histexpand -c": "bash +o histexpand -c 'docker compose up -d'",
+    "bash -O extglob -c": "bash -O extglob -c 'docker compose up -d'",
+    "bash +O extglob -c": "bash +O extglob -c 'docker compose up -d'",
+    "bash by full path": "/bin/bash -c 'docker compose up -d'",
+    "sudo bash -c, after a cd": "sudo bash -c 'cd /srv/shop && docker compose up -d'",
+    "a -c string inside another": "bash -c \"sh -c 'docker compose up -d'\"",
+    "eval of a string": "eval 'docker compose up -d'",
+    "eval of words": "eval docker compose up -d",
+    # ⚠️ After the subcommand, -p and -f mean other things: they scope nothing.
+    "-p and -f after the subcommand": (
+        "docker compose up -d -p shop-localtest -f docker-compose.local.yml"),
+    "rm's -f is force, not a file": "docker compose -p shop rm -s -f",
+    "run's -p is publish, not a project": (
+        "docker compose -f docker-compose.local.yml run -p 80:80 api"),
+}
+
+# ⚠️ An option that takes a value, with the value as the next word: unless
+# the guard knows the option takes one, it reads the VALUE as the command and
+# never reaches docker. From each program's own manual.
+OPTIONS_WITH_A_VALUE = {
+    "sudo": ["-u root", "--user root", "-g staff", "--group staff", "-U root",
+             "--other-user root", "-C 3", "--close-from 3", "-D /srv", "--chdir /srv",
+             "-R /", "--chroot /", "-r role", "--role role", "-t type", "--type type",
+             "-T 60", "--command-timeout 60", "-p pw:", "--prompt pw:", "-c class",
+             "--login-class class"],
+    "env": ["-u HOME", "--unset HOME", "-C /srv", "--chdir /srv"],
+    "timeout": ["-s KILL 60", "--signal KILL 60", "-k 5 60", "--kill-after 5 60"],
+    "nice": ["-n 5", "--adjustment 5"],
+    "stdbuf": ["-i 0", "--input 0", "-o L", "--output L", "-e 0", "--error 0"],
+    "time": ["-f %e", "--format %e", "-o times.txt", "--output times.txt"],
+    "exec": ["-a name"],
+    "xargs": ["-a list.txt", "--arg-file list.txt", "-d ,", "--delimiter ,", "-E END",
+              "-I X", "-L 1", "-n 1", "--max-args 1", "-P 4", "--max-procs 4", "-s 4096",
+              "--max-chars 4096"],
+    "docker": ["-c prod", "--context prod", "--config /etc/docker", "-H tcp://host:2376",
+               "--host tcp://host:2376", "-l debug", "--log-level debug",
+               "--tlscacert ca.pem", "--tlscert cert.pem", "--tlskey key.pem"],
+}
+
+
+# 0.1.1 denied these too, and reading the subcommand properly must not lose
+# them: an option before the subcommand whose value is not the subcommand.
+KEPT = {
+    "an --env-file before up": "docker compose --env-file .env.prod up -d",
+    "a --profile before up": "docker compose --profile web up -d",
+    "an option compose may add later, before up": "docker compose --new-option value up -d",
+    # The wrappers 0.1.1 read through, now in the same table as the new ones.
+    "nohup": "nohup docker compose up -d",
+    "setsid": "setsid docker compose up -d",
+    "time": "time docker compose up -d",
+    "exec": "exec docker compose up -d",
+    "xargs": "xargs docker compose up -d",
+}
+
+# And what closing those gaps must leave alone.
+GAPS_LEFT_ALONE = {
+    # The correct forms 0.1.1 denied.
+    "--project-name= and --file=": (
+        "docker compose --project-name=shop-localtest --file=docker-compose.local.yml up -d"),
+    "-p and -f with the value attached": (
+        "docker compose -pshop-localtest -fdocker-compose.local.yml up -d"),
+    "-p= and -f=": "docker compose -p=shop-localtest -f=docker-compose.local.yml up -d",
+    "a restart run inside a container": "docker compose exec web restart",
+    # Removing stopped containers stops nothing.
+    "compose rm": "docker compose rm",
+    "compose rm -f": "docker compose rm -f",
+    "compose rm --volumes, an s in a long option": "docker compose rm --volumes",
+    # The new subcommands, scoped.
+    "a scoped stop": "docker compose -p shop-localtest -f docker-compose.local.yml stop",
+    "a scoped run": "docker compose -p shop-localtest -f docker-compose.local.yml run --rm api ls",
+    "a scoped docker-compose": "docker-compose -p shop-localtest -f docker-compose.local.yml up -d",
+    # Read-only, behind each new way in.
+    "docker-compose ps": "docker-compose ps",
+    "sudo -E docker ps": "sudo -E docker ps",
+    "timeout before compose ps": "timeout 10 docker compose ps",
+    "command -v docker": "command -v docker",
+    "docker --context before ps": "docker --context prod ps",
+    "docker -H before compose ps": "docker -H ssh://deploy@host compose ps",
+    "docker container ls": "docker container ls",
+    "docker container inspect": "docker container inspect shop_api",
+    "bash -c of a read-only command": "bash -c 'docker compose ps'",
+    "bash -c that only echoes the phrase": "bash -c 'echo \"docker compose up\"'",
+    "eval of a read-only command": "eval 'docker compose logs api'",
+}
+
+
+class TheGapsClosedIn020(unittest.TestCase):
+    def test_each_is_denied(self):
+        for label, command in GAPS.items():
+            with self.subTest(label=label):
+                self.assertIsNotNone(verdict(command), f"{label}: was allowed\n{command}")
+
+    def test_an_option_and_its_value_are_skipped_before_the_command(self):
+        for program, options in OPTIONS_WITH_A_VALUE.items():
+            for option in options:
+                if program == "docker":
+                    command = f"docker {option} compose up -d"
+                else:
+                    command = f"{program} {option} docker compose up -d"
+                with self.subTest(command=command):
+                    self.assertIsNotNone(verdict(command), f"was allowed\n{command}")
+
+    def test_what_was_denied_already_still_is(self):
+        for label, command in KEPT.items():
+            with self.subTest(label=label):
+                self.assertIsNotNone(verdict(command), f"{label}: was allowed\n{command}")
+
+    def test_what_closing_them_leaves_alone_is_allowed(self):
+        for label, command in GAPS_LEFT_ALONE.items():
+            with self.subTest(label=label):
+                self.assertIsNone(verdict(command), f"{label}: was denied\n{command}")
+
+    def test_scoping_after_the_subcommand_is_told_where_it_goes(self):
+        reason = verdict("docker compose up -d -p shop-localtest -f docker-compose.local.yml") or ""
+        self.assertIn("before", reason, "the denial must say -p and -f go before the subcommand")
+
+    def test_rm_is_named_with_its_stop(self):
+        self.assertIn("`docker compose rm -s`", verdict("docker compose rm -fs") or "")
+
+    def test_a_string_nested_four_deep_is_still_read(self):
+        nested = "docker compose up -d"
+        for wrap in ("sh -c ", "eval ", "bash -c ", "sudo sh -c "):
+            nested = wrap + shlex.quote(nested)
+        self.assertIsNotNone(verdict(nested), f"was allowed\n{nested}")
+
+    def test_a_command_nested_too_deep_is_answered_not_raised(self):
+        """⚠️ Each `eval` or `-c` is read by reading its string again. A chain
+        of them must end in an answer, never a RecursionError."""
+        nested = "docker compose up -d"
+        for _ in range(10):  # quoting triples the length at each level
+            nested = "sh -c " + shlex.quote(nested)
+        for command in ("eval " * 1000 + "docker compose up -d", nested):
+            with self.subTest(command=command[:20]):
+                try:
+                    verdict(command)
+                except Exception as exc:  # noqa: BLE001
+                    self.fail(f"raised {exc!r} instead of answering")
 
 
 class TheRule(unittest.TestCase):
@@ -362,6 +558,18 @@ class ProtectedComposeFiles(InAProject):
         self.assertDenied("docker compose --project-name shop-localtest "
                           "--file docker-compose.prod.yml up -d")
 
+    def test_the_file_written_with_an_equals_or_attached_counts_too(self):
+        """These forms now scope a stack, so the file they name is checked."""
+        for flag in ("--file=docker-compose.prod.yml", "-fdocker-compose.prod.yml",
+                     "-f=docker-compose.prod.yml"):
+            with self.subTest(flag=flag):
+                reason = self.assertDenied(f"docker compose -p shop-localtest {flag} up -d")
+                self.assertIn("docker-compose.prod.yml", reason, "the denial must name the file")
+
+    def test_inside_a_shell_string_too(self):
+        reason = self.assertDenied(f"bash -c '{SCOPED.format(file='docker-compose.prod.yml')}'")
+        self.assertIn("docker-compose.prod.yml", reason, "the denial must name the file")
+
     def test_reading_a_protected_stack_is_still_allowed(self):
         for command in ("docker compose -f docker-compose.prod.yml ps",
                         "docker compose -f docker-compose.prod.yml logs -f api",
@@ -390,6 +598,11 @@ class ProtectedContainers(InAProject):
         self.assertIn("shop_db", reason, "the denial must name the container")
         self.scoped_file_says("container_name: shop_db_test")
         self.assertAllowed(SCOPED.format(file=self.LOCAL))
+
+    def test_a_file_written_with_an_equals_is_read_too(self):
+        self.scoped_file_says("container_name: shop_db")
+        reason = self.assertDenied(f"docker compose --project-name=shop-localtest --file={self.LOCAL} up -d")
+        self.assertIn("shop_db", reason, "the denial must name the container")
 
     def test_quotes_and_a_trailing_comment_are_not_part_of_the_name(self):
         for line in ('container_name: "shop_db"', "container_name: 'shop_db'",
@@ -504,6 +717,19 @@ class TheReadme(InAProject):
         2 on a missing script: with the file moved, every Bash call would stop."""
         done = self.run_entry("ls")
         self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
+
+    def test_what_it_says_is_allowed_today_is_allowed(self):
+        """⚠️ The list of what the guard does not catch is a claim about the
+        code: each docker command it names must still be allowed, so a fix
+        that closes one fails here until the README says so."""
+        text = README.read_text(encoding="utf-8")
+        listing = text.split("These are allowed today:\n", 1)[1].lstrip("\n").split("\n\n", 1)[0]
+        spans = [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", listing)]
+        commands = [span for span in spans if span.split()[:1] in (["docker"], ["docker-compose"])]
+        self.assertTrue(commands, "the README lists no docker command as allowed today")
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIsNone(verdict(command), f"the README says {command!r} is allowed; it is denied")
 
     def test_the_config_example_is_one_the_guard_reads(self):
         examples = [block for block in readme_blocks("json") if '"compose_guard"' in block]
