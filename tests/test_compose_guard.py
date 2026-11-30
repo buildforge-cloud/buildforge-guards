@@ -97,9 +97,9 @@ ALLOWED_REGRESSIONS = {
 }
 
 
-# ⚠️ **The starter's copy of the guard ALLOWED each of these** (self-review of
-# #2, issue #1 Question 4): the rule already denies the command, but the guard
-# never looked at it. PHRASE is assembled as above.
+# ⚠️ **An earlier version of the guard ALLOWED each of these**, found by a
+# review of the move to this repo: the rule already denies the command, but
+# the guard never looked at it. PHRASE is assembled as above.
 HOLES = {
     "a command on the next line": "echo hi\nPHRASE -d",
     "a second compose on the next line": "docker compose ps\nPHRASE -d",
@@ -127,7 +127,7 @@ NOT_HOLES = {
 }
 
 
-class TheHolesTheStarterHad(unittest.TestCase):
+class TheHolesAnEarlierVersionHad(unittest.TestCase):
     def test_each_is_denied(self):
         for label, template in HOLES.items():
             command = template.replace("PHRASE", "docker " + "compose up")
