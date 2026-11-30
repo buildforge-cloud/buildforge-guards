@@ -8,7 +8,7 @@ own tests.
 
 | Guard | Stops |
 |---|---|
-| [`compose_guard`](guards/compose_guard.py) | `docker compose up` and `docker run` that would recreate live containers |
+| [`compose_guard`](guards/compose_guard.py) | `docker compose up`, `stop`, `docker run` and the like, where they would recreate or stop live containers |
 
 ## compose_guard
 
@@ -23,42 +23,66 @@ database volume refused.
 
 The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
 
-- `docker run ...`
-- `docker compose up | down | start | restart | create | recreate`, unless the
-  command names **both** its own project and its own compose file, written
-  as `-p <name> -f <file>` (or `--project-name <name> --file <file>`)
+- `docker run` and `docker create`, also written as `docker container run |
+  create`
+- `docker compose up | down | start | restart | create | recreate | stop |
+  kill | run | pause | scale | watch`, and `rm -s` (`rm --stop`), unless the
+  command names **both** its own project and its own compose file **before
+  the subcommand**: `-p <name> -f <file>`, `--project-name=<name>
+  --file=<file>`, or `-p<name> -f<file>`. An empty name (`-p ''`) names
+  nothing: compose falls back to the folder's own project name.
+- the old `docker-compose` command (with a hyphen), docker by its full path
+  (`/usr/bin/docker`), and docker's own options before the subcommand
+  (`docker --context prod compose up`)
 - the same command hidden after another one, as in `cd app && docker compose up -d`,
-  `echo hi; docker compose up`, `if docker compose up; then ...`, on a later
-  line of a multi-line call, or behind `sudo` or `VAR=x`
+  `echo hi; docker compose up`, `if docker compose up; then ...`, or on a later
+  line of a multi-line call
+- the same command behind `VAR=x` or a program that runs it, with that
+  program's own options: `sudo`, `env`, `timeout`, `nice`, `nohup`, `setsid`,
+  `stdbuf`, `command`, `exec`, `time` and `xargs`
+- the same command in a string a shell runs: `bash -c '...'` (and `sh`, `zsh`,
+  `dash`, `ksh`) or `eval '...'`
 
 It allows:
 
 - a scoped local stack: `docker compose -p myapp-localtest -f docker-compose.local.yml up -d`
 - everything read-only: `docker compose ps`, `logs`, `config`, `docker ps`,
   `docker logs`, `docker inspect`, `docker images`
-- `docker exec`, `docker cp`, `docker build`
+- `docker exec`, `docker cp`, `docker build`, and `docker compose exec`
+  (`docker compose exec web restart` restarts nothing on the host)
+- `docker compose rm` without `-s`: it removes stopped containers only
+- `docker start` and `docker container start`: they start a container that
+  already exists and recreate nothing, so a stop, restore, start sequence
+  can finish
 - text that only mentions the command: a commit message, a heredoc body, a
   quoted string, a `grep` pattern
 
 A denial tells the agent why, and gives it the scoped command that would work.
 
 It never blocks work because of its own trouble. If the input cannot be read,
-or anything goes wrong inside the guard, the command is allowed.
+or anything goes wrong inside the guard, the command is allowed. So is a
+command nested more than 8 `bash -c` or `eval` strings deep.
 
 It does not catch everything. These are allowed today:
 
-- `docker compose stop`, `kill`, `rm` and `run`: only the six commands above
-  are guarded
 - `-p` and `-f` naming your real compose file (`-p x -f docker-compose.yml`),
   unless `.claude/guards.json` lists that file (see below)
-- the old `docker-compose` command (with a hyphen), `docker container run`,
-  and docker's global options before the command (`docker --context prod compose up`)
-- a command inside a string another program runs, such as `bash -c '...'` or
-  `ssh host '...'`
+- `docker stop`, `docker kill`, `docker restart` and `docker rm -f` on a
+  container by name: outside compose, only `run` and `create` are guarded
+- a command behind a program the list above does not name, such as `doas`,
+  `ionice` or `flock`
+- a command inside a string another program runs, such as `ssh host '...'`,
+  `env -S '...'`, a script file, a heredoc fed to a shell, or `"$(...)"`
+  inside double quotes
 - commands you run yourself: it sees only the agent's Bash calls
 
-And it denies one correct form: `--project-name=<name>` and `--file=<file>`,
-with an `=`, are not read as scoping the stack. Write them as two words.
+And it denies two correct forms:
+
+- `-p` and `-f` after the subcommand, as in `docker compose up -d -p x -f
+  local.yml`. Compose accepts that, but after the subcommand `-p` and `-f` can
+  mean other things (`run -p` publishes a port, `rm -f` forces), so the guard
+  reads them only before it. Write them first.
+- `docker compose --dry-run up`, which changes nothing.
 
 ### Install by hand
 
