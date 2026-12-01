@@ -29,6 +29,7 @@ GUARD = ROOT / "guards" / "compose_guard.py"
 README = ROOT / "README.md"
 
 sys.path.insert(0, str(GUARD.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # support.py
 from compose_guard import verdict  # noqa: E402
 from support import LIMIT, answer_of, run_guard as run_hook  # noqa: E402
 

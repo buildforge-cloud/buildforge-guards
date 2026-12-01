@@ -32,6 +32,7 @@ GUARD = ROOT / "guards" / "push_guard.py"
 README = ROOT / "README.md"
 
 sys.path.insert(0, str(GUARD.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # support.py
 import push_guard  # noqa: E402
 from push_guard import refusal  # noqa: E402
 from support import LIMIT, answer_of, run_guard as run_hook  # noqa: E402
@@ -355,6 +356,31 @@ class TheModule(unittest.TestCase):
         self.assertIsNone(re.search(r"\[r:|rulelog", GUARD.read_text(encoding="utf-8")))
 
 
+# Each gap the review of the move into the pack found: (what the README's
+# "These are allowed today" says, a call that shows it). Each call pushes to
+# main, or merges, and is allowed today.
+MUTATION = "-f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'"
+GAPS = {
+    "`gi''t push origin main`": "gi''t push origin main",
+    "`true;>x git push origin main`": "true;>x git push origin main",
+    "a heredoc on a line that ends in `|`": "cat <<EOF |\nEOF\ngit push origin main",
+    "`git push origin {main,x}`": "git push origin {main,x}",
+    "`git $'push' origin main`": "git $'push' origin main",
+    "`gh api /graphql`": f"gh api /graphql {MUTATION}",
+    "`gh api https://HOST/api/graphql`": f"gh api https://git.example.com/api/graphql {MUTATION}",
+    "`gh -R OWNER/REPO pr merge 5`": "gh -R OWNER/REPO pr merge 5",
+    "`gh repo sync`": "gh repo sync OWNER/REPO --branch main",
+    "`eval 'git push origin main'`": "eval 'git push origin main'",
+    "`coproc git push origin main`": "coproc git push origin main",
+    "`source /dev/stdin <<EOF`": "source /dev/stdin <<EOF\ngit push origin main\nEOF",
+    "`/usr/lib/git-core/git-push origin main`": "/usr/lib/git-core/git-push origin main",
+    "a backslash and a new line inside double quotes": 'git push origin "ma\\\nin"',
+    "`<<$'EOF'`": "cat <<$'EOF'\nhello\nEOF\ngit push origin main",
+    '`<<$"EOF"`': 'cat <<$"EOF"\nhello\nEOF\ngit push origin main',
+    "a bad quote in a heredoc fed to a shell": "bash <<EOF\nit's\nEOF\ngit push origin main",
+}
+
+
 def push_guard_section() -> str:
     """The README's push_guard section, up to the next `## ` heading."""
     text = README.read_text(encoding="utf-8")
@@ -432,6 +458,23 @@ class TheReadme(InAProject):
             for command in commands:
                 with self.subTest(command=command):
                     self.assertIsNone(refusal(command), f"the README says {command!r} is allowed; it is refused")
+
+    def test_each_gap_it_names_is_allowed_through_the_hook(self):
+        """⚠️ Each gap the review of the move into the pack found must be named
+        before the repo goes public, and each is still allowed: a fix fails
+        here until the README drops it. Through main(), whose first look at a
+        call is where some of them slip by."""
+        section = push_guard_section()
+        intro = "These are allowed today:\n"
+        named = " ".join(section.split(intro, 1)[1].lstrip("\n").split("\n\n", 1)[0].split())
+        for phrase, command in GAPS.items():
+            with self.subTest(phrase=phrase, command=command):
+                self.assertIn(phrase, named, "the README's list does not name this gap")
+                stdin = io.StringIO(json.dumps({"tool_input": {"command": command}}))
+                stdout = io.StringIO()
+                with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.project)}):
+                    self.assertEqual(push_guard.main(stdin, stdout, io.StringIO()), 0)
+                self.assertEqual(stdout.getvalue(), "", f"{command!r} is refused: drop it from the README's list")
 
     def test_the_config_example_is_one_the_guard_reads(self):
         examples = [block for block in blocks(push_guard_section(), "json") if '"push_guard"' in block]
