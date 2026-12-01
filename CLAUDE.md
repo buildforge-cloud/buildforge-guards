@@ -18,5 +18,8 @@ own tests. See README.md for what each guard does.
   so the default rule still holds.
 - **README snippets are tested**: the tests run the README's install snippets
   exactly as written. If you change a snippet, change its test in the same PR.
+  The README's "It allows" and "These are allowed today" lists are tested too:
+  each `docker` or `docker-compose` command they name must be allowed, so a
+  rule change fails until the README says so.
 - **No names of ours** in any file: no project, container, host, person or
   ticket number. The repo goes public after review.
