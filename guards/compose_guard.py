@@ -55,6 +55,7 @@ exception exits 0.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -186,12 +187,15 @@ def container_names(path: Path) -> set[str]:
     start a stack from that file either.
 
     ⚠️ A regular file only: opening a named pipe waits for a writer that
-    never comes, and a device like /dev/zero never ends.
+    never comes, and a device like /dev/zero never ends. UTF-8, or UTF-16
+    when the file starts with its byte order mark, as compose reads it too.
     """
     try:
         if not path.is_file():
             return set()
-        with path.open(encoding="utf-8", errors="replace") as handle:
+        with path.open("rb") as raw:
+            utf16 = raw.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        with path.open(encoding="utf-16" if utf16 else "utf-8", errors="replace") as handle:
             return {match.group(3) for line in handle for match in LINE_PIECE.finditer(line)
                     if match.group(3)}
     except OSError:

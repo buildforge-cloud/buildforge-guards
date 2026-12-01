@@ -151,7 +151,8 @@ protection in `.claude/guards.json`:
   denied if its `-f` file sets `container_name:` to one of them, because `-p`
   does not rename a fixed name. The name is read in block style, in a flow
   mapping (`web: {image: postgres, container_name: myapp_db}`) and in a JSON
-  compose file, but not in a comment or a quoted string. The file is read
+  compose file, but not in a comment or a quoted string. The file may be
+  UTF-8, or UTF-16 with its byte order mark. The file is read
   from the folder the session is in. A `cd` earlier in the same command is
   not followed, and a file the guard cannot read is allowed. A name the file
   does not write out beside its key is not seen: one set by a variable

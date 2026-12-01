@@ -54,7 +54,7 @@ No measure or target is written down. What can be counted today:
   shell reader push_guard imports (shellparse 0.3.0).
 - Releases: 4 tags (`v0.1.0`, `v0.1.1`, `v0.2.0` from 2026-11-30, `v0.3.0`
   from 2026-12-01).
-- Tests: 122, all passing: `python3 -m unittest discover -s tests`.
+- Tests: 123, all passing: `python3 -m unittest discover -s tests`.
 
 _Source: `README.md`, the guard table; each guard's `__version__`; `git tag`; the test run of 2026-12-01._
 

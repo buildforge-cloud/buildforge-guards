@@ -718,6 +718,16 @@ class FlowStyleContainerNames(InAProject):
     def test_a_json_compose_file(self):
         self.assertFileDenied('{"services": {"web": {"image": "postgres", "container_name": "shop_db"}}}\n')
 
+    def test_a_file_saved_as_utf16_is_read(self):
+        """YAML readers, compose's too, take UTF-16 with its byte order mark."""
+        for encoding in ("utf-16", "utf-16-le", "utf-16-be"):
+            with self.subTest(encoding=encoding):
+                text = "﻿services:\n  web: {container_name: shop_db}\n"
+                if encoding == "utf-16":
+                    text = text[1:]  # Python's utf-16 writes the mark itself
+                (self.project / self.LOCAL).write_bytes(text.encode(encoding))
+                self.assertDenied(SCOPED.format(file=self.LOCAL))
+
     def test_a_longer_name_in_a_flow_mapping_is_allowed(self):
         self.assertFileAllowed("services:\n  web: {image: postgres, container_name: shop_db_test}\n")
 
