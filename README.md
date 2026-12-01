@@ -149,9 +149,15 @@ protection in `.claude/guards.json`:
   with `-p`.
 - `protected_containers`: container names that are live. A scoped stack is
   denied if its `-f` file sets `container_name:` to one of them, because `-p`
-  does not rename a fixed name. The file is read from the folder the session
-  is in. A `cd` earlier in the same command is not followed, and a file the
-  guard cannot read is allowed.
+  does not rename a fixed name. The name is read in block style, in a flow
+  mapping (`web: {image: postgres, container_name: myapp_db}`) and in a JSON
+  compose file, but not in a comment or a quoted string. The file may be
+  UTF-8, or UTF-16 with its byte order mark. The file is read
+  from the folder the session is in. A `cd` earlier in the same command is
+  not followed, and a file the guard cannot read is allowed. A name the file
+  does not write out beside its key is not seen: one set by a variable
+  (`${DB_NAME}`), on the line after the key, or in another file the compose
+  file includes or extends.
 
 The config can only add refusals. A config the guard cannot use (broken JSON,
 or a list that is not a list of strings) is ignored, and the rule above still

@@ -12,6 +12,10 @@ own tests. See README.md for what each guard does.
   test pins this.
 - **Versions**: each guard has a `__version__`. A release is a tag (`v0.1.0`)
   made after the merge, never from a PR.
+- **The shell reader**: `guards/shellparse.py` is not a hook. A guard that
+  reads Bash calls imports it from its own folder, as push_guard does, so the
+  README's install steps name both files. Copied without it, such a guard
+  allows every call and says why on stderr.
 - **Fail open**: a guard's own trouble (bad input, an exception) allows the
   command and never blocks it. A config (`.claude/guards.json`, one section
   per guard) can only add refusals. A config the guard cannot use is ignored,
@@ -20,7 +24,8 @@ own tests. See README.md for what each guard does.
   exactly as written. If you change a snippet, change its test in the same PR.
   The README's "It allows" and "These are allowed today" lists are tested too:
   each `docker` or `docker-compose` command they name must be allowed, so a
-  rule change fails until the README says so.
+  rule change fails until the README says so. push_guard's two lists are
+  tested the same way, for each `git` or `gh` command they name.
 - **Strategy**: `strategy/STRATEGY.md`, six parts (Goal, Users, Now, Not
   doing, Measure, Open questions), at most 80 lines, each part with a
   `_Source:_` line. Read its Goal and Not doing before new work.

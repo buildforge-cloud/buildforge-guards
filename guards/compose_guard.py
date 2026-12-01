@@ -55,6 +55,7 @@ exception exits 0.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -62,14 +63,25 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.3.1"
 
 # Where a project tunes this guard, relative to its root.
 CONFIG = Path(".claude") / "guards.json"
 LISTS = ("protected_compose_files", "protected_containers")
 
-# `container_name: x`, `container_name: "x"`, with or without a comment after.
-CONTAINER_NAME = re.compile(r"""^\s*container_name\s*:\s*(["']?)([^"'\s#]+)\1""")
+# One piece of a compose file's line, read left to right: a `container_name`
+# key and its name, a quoted string, a comment, or any other character.
+# ⚠️ **The key counts where a key can start: at the line's start (block
+# style), or just after a `{` or `,` (flow style, `web: {image: y,
+# container_name: x}`, and JSON).** A key, quoted or not, and a name, quoted
+# or not; a name ends at a space, a quote, `#`, `,` or `}`, none of which a
+# container name can hold. A quoted string is taken whole first (a `\"`
+# inside it too), so `command: "a, container_name: x"` names nothing, and a
+# comment is a `#` at the line's start or after a space.
+LINE_PIECE = re.compile(
+    r"""(?:^|(?<=[{,]))\s*(["']?)container_name\1\s*:\s*(["']?)([^"'\s#,}]+)\2"""
+    r"""|"(?:[^"\\]|\\.)*"|'[^']*'|(?:^|(?<=\s))\#.*|."""
+)
 
 # The compose subcommands that create, start, stop, freeze or remove running
 # containers. `watch` starts the stack before it watches, and `rm` is here
@@ -170,17 +182,22 @@ def load_config(project: str) -> dict[str, tuple[str, ...]]:
 
 
 def container_names(path: Path) -> set[str]:
-    """Each `container_name:` a compose file sets; none if it cannot be read,
-    since compose cannot start a stack from that file either.
+    """Each `container_name:` a compose file sets, in block style, flow style
+    or JSON (see LINE_PIECE); none if it cannot be read, since compose cannot
+    start a stack from that file either.
 
     ⚠️ A regular file only: opening a named pipe waits for a writer that
-    never comes, and a device like /dev/zero never ends.
+    never comes, and a device like /dev/zero never ends. UTF-8, or UTF-16
+    when the file starts with its byte order mark, as compose reads it too.
     """
     try:
         if not path.is_file():
             return set()
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            return {match.group(2) for line in handle if (match := CONTAINER_NAME.match(line))}
+        with path.open("rb") as raw:
+            utf16 = raw.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        with path.open(encoding="utf-16" if utf16 else "utf-8", errors="replace") as handle:
+            return {match.group(3) for line in handle for match in LINE_PIECE.finditer(line)
+                    if match.group(3)}
     except OSError:
         return set()
 
