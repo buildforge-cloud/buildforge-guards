@@ -441,12 +441,16 @@ It does not catch everything. These are allowed today:
   python3`), and a script written to a file and then run
 - a program after an interpreter's option that takes a value: `bash -o
   pipefail -c '...'` is not counted, however long its script
+- a program node prints: `node -p '...'` and `node --print '...'` are not
+  counted, however long the program: the guard counts only `-e` and `--eval`
 - `-n` in a group of flags: `tail -qn 500 app.py`, `head -vn 500 app.py`
 - an Accept header joined to its flag: `gh api repos/OWNER/REPO/pulls/5
   -H'Accept: application/vnd.github.diff'`
 - a commit's files kept whole: `gh api repos/OWNER/REPO/commits/abc --jq
   .files` passes as a filter that names a field, but each file in `.files`
   holds its patch
+- a compare's files kept whole, the same way: `gh api
+  repos/OWNER/REPO/compare/a...b --jq .files`
 - a command inside a string another program runs: `bash -c 'gh pr diff 5'`,
   `eval 'gh pr diff 5'`, `echo "$(gh pr diff 5)"`, and the shell reader's
   other gaps that `push_guard`'s list names

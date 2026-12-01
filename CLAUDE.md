@@ -6,6 +6,9 @@ own tests. See README.md for what each guard does.
 - **Tests**: `python3 -m unittest discover -s tests`. Standard library only, for
   the guards and the tests alike: no pytest, no packages, so a stranger can run
   them with nothing installed.
+- **Test helpers**: `tests/support.py` holds `run_guard` and `answer_of` for
+  every guard's tests. Each test module puts its own folder on `sys.path`, so
+  a test run by its dotted name imports it too.
 - **CI**: `.github/workflows/test.yml` has one job with the id `test`, because
   the merge check reads that check name. It runs on GitHub's `ubuntu-latest`
   only, never on a self-hosted runner: the repo is meant to go public, and a
@@ -15,17 +18,27 @@ own tests. See README.md for what each guard does.
 - **The shell reader**: `guards/shellparse.py` is not a hook. A guard that
   reads Bash calls imports it from its own folder, as push_guard does, so the
   README's install steps name both files. Copied without it, such a guard
-  allows every call and says why on stderr.
+  allows every call and says why on stderr. It also holds git's own options
+  (`GIT_TAKES`, `git_verb()`): one table for every guard that reads git, never
+  a copy in a guard. `guards/claude_tmp.py` is no hook either: it gives Claude
+  Code's scratchpad roots to a hook of your own that calls
+  `context_guard.refusal(..., scratchpads=...)`. context_guard itself imports
+  only `shellparse.py`.
 - **Fail open**: a guard's own trouble (bad input, an exception) allows the
   command and never blocks it. A config (`.claude/guards.json`, one section
-  per guard) can only add refusals. A config the guard cannot use is ignored,
-  so the default rule still holds.
+  per guard) can only add refusals: a raised limit counts as a value the
+  guard cannot use, and a folder exemption comes only from code that calls
+  the guard (`refusal()` arguments), never from the config. A config the
+  guard cannot use is ignored, so the default rule still holds.
 - **README snippets are tested**: the tests run the README's install snippets
   exactly as written. If you change a snippet, change its test in the same PR.
   The README's "It allows" and "These are allowed today" lists are tested too:
   each `docker` or `docker-compose` command they name must be allowed, so a
   rule change fails until the README says so. push_guard's two lists are
-  tested the same way, for each `git` or `gh` command they name.
+  tested the same way, for each `git` or `gh` command they name, and
+  context_guard's for each command they name. Each guard's "allowed today"
+  list names every gap in `GAPS` in its test file (`test_push_guard.py`,
+  `test_context_guard.py`), and each gap's call is sent through the hook.
 - **Strategy**: `strategy/STRATEGY.md`, six parts (Goal, Users, Now, Not
   doing, Measure, Open questions), at most 80 lines, each part with a
   `_Source:_` line. Read its Goal and Not doing before new work.

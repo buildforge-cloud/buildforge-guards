@@ -1309,6 +1309,9 @@ GAPS = {
     "`tail -qn 500 app.py`": "tail -qn 500 app.py",
     "`head -vn 500 app.py`": "head -vn 500 app.py",
     "a `BF_GUARDS_RULELOG` that is a named pipe": None,
+    "`node -p '...'`": f"node -p '{'x' * 700}'",
+    "`node --print '...'`": f"node --print '{'x' * 700}'",
+    "`gh api repos/OWNER/REPO/compare/a...b --jq .files`": "gh api repos/OWNER/REPO/compare/a...b --jq .files",
 }
 
 
