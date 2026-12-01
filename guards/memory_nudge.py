@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Ask once, before an agent saves a memory: could a gate in code do its job instead?
 
-A Claude Code `PreToolUse` hook on Write, Edit and Bash. Stdlib only, one
-file: copy it, wire it, done (README.md).
+A Claude Code `PreToolUse` hook on Write, Edit and Bash. Stdlib only, with
+the shell reader `shellparse.py` beside it: copy both files, wire this one,
+done (README.md).
 
 ## Why
 
@@ -19,25 +20,28 @@ Once per memory file and session:
 
 - the first Write or Edit of a memory file, `~/.claude/projects/<one
   folder>/memory/<name>.md`, but not the index `MEMORY.md`;
-- the first Bash call that writes one with a redirect (`>`, `>>`) or `tee`
-  (with any flags, as `-a`, `-ai`, `--append`). `~`, `$HOME` and `${HOME}` are
-  expanded and paths normalised (`//`, `/./`), so a Bash write and a Write of
-  one file count once.
+- the first Bash call that writes one, as shellparse.py reads it: a
+  redirect of a command's output (`>`, `>>`, `>|`, `&>`), or `tee` with any
+  flags, behind `sudo` and the other wrappers too. A path that starts with
+  `~`, `$HOME` or `${HOME}` is read as your home, and `//`, `/./` and `..` are
+  folded, so a Bash write and a Write of one file count once.
 
 It lets the write through:
 
 - the second and later writes of that file in the session;
-- at once, when the new text (a Write's content, an Edit's new string, the
-  Bash command) holds a line that starts with the marker, `Deterministic:` by
-  default (a bold, list or quote mark before it is fine), or, for an Edit,
-  when the file on disk holds one.
+- at once, when the new text holds a line that starts with the marker,
+  `Deterministic:` by default (a bold, list or quote mark before it is fine):
+  a Write's content, the Bash command, or for an Edit the file as the edit
+  leaves it.
 
 ## The config
 
 The `memory_nudge` section of `.claude/guards.json` can set `marker`, the
 marker line's wording. ⚠️ **A marker it cannot use keeps the default**: one
-that is not a string, or holds no letter or digit (it would match most lines).
-So no config makes the marker optional or turns the nudge off.
+that is not a string, or holds no letter or digit (it would match most lines),
+so no config makes the marker line optional. A marker most memories already
+hold (`name:`, from their frontmatter) lets them pass at once; that loosens
+nothing an agent could not do anyway, by writing the marker line.
 
 ## The state
 
@@ -50,13 +54,15 @@ state file starts over.
 ## What it will never do
 
 ⚠️ **It never blocks a write because of its own trouble.** Broken input, a
-state file it cannot write, or any error of its own lets the write through,
-with one line on stderr. It is a nudge: the second try always passes.
+state file it cannot write, a missing shellparse.py beside it, or any error
+of its own lets the write through, with one line on stderr. It is a nudge:
+the second try always passes.
 
 ## The rule log
 
 With `BF_GUARDS_RULELOG` set to a file path, each denial appends one JSON row
-to it: `{ts, guard, rule, tool}`, after the answer is written. A row that
+to it: `{ts, guard, rule, tool}`, after the answer is written and flushed,
+so a log that blocks cannot hold the answer back. A row that
 cannot be written is one line on stderr and never changes the answer. Unset
 or empty, nothing is written.
 """
@@ -72,6 +78,14 @@ from pathlib import Path
 
 __version__ = "0.5.0"
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)  # its reader beside this file, under `python3 -I` too
+try:
+    import shellparse
+except ImportError:  # copied without its reader: main() allows each call and says why
+    shellparse = None
+
 # Where a project sets the marker, relative to its root, and its section there.
 CONFIG = Path(".claude") / "guards.json"
 SECTION = "memory_nudge"
@@ -81,9 +95,7 @@ STATE = Path(tempfile.gettempdir()) / f"memory-nudge-{os.getuid()}.json"
 INDEX = "MEMORY.md"
 LEAD = r"^[\s*_>-]*"  # what may stand before the marker on its line: space, a bold, list or quote mark
 WORD = re.compile(r"[^\W_]")  # a letter or digit: a marker of marks alone would match most lines
-HOME_WORDS = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?=/)")
-# A redirect or a tee, then the target: quotes around it are fine.
-TARGET = re.compile(r"(?:>>?|\btee(?:\s+-\S+)*)\s*['\"]?([^\s'\";|&<>)]+)")
+HOME_WORD = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/)")  # at a path's start: your home
 
 WHY = ("memory nudge: before you save this memory, ask: can a gate in code prevent the mistake instead, such as "
        "a test, a hook, a check in a script that already runs, or a tool? If yes: build it or file an issue for it, "
@@ -109,8 +121,14 @@ def load_config(project: str) -> str:
     return MARKER
 
 
-def is_memory(path, home: Path) -> bool:
-    """True for ~/.claude/projects/<one folder>/memory/<name>.md, not the index."""
+def normal(path: str, home: Path) -> str:
+    """One spelling of a path: ~, $HOME or ${HOME} at its start is your home, and //, /./
+    and .. are folded, so each way to write one file names it the same."""
+    return os.path.normpath(HOME_WORD.sub(lambda _: str(home), path))
+
+
+def is_memory(path: str, home: Path) -> bool:
+    """True for ~/.claude/projects/<one folder>/memory/<name>.md, not the index. path is normal()."""
     path = Path(path)
     return (path.suffix == ".md" and path.name != INDEX and path.parent.name == "memory"
             and path.parent.parent.parent == home / ".claude" / "projects")
@@ -120,16 +138,38 @@ def targets(hook: dict, home: Path) -> tuple[list[str], str]:
     """(the memory files this call writes, the new text it writes)."""
     tool, given = hook["tool_name"], hook["tool_input"]
     if tool in ("Write", "Edit"):
-        path = given["file_path"]
+        path = os.path.normpath(given["file_path"])  # absolute: the harness sends no ~
         if not is_memory(path, home):  # only a memory file is read
             return [], ""
-        text = given["content"] if tool == "Write" else given["new_string"] + "\n" + on_disk(path)
-        return [str(Path(path))], text
+        return [path], given["content"] if tool == "Write" else after_edit(path, given)
     if tool == "Bash":
         command = given["command"]
-        named = TARGET.findall(HOME_WORDS.sub(str(home), command))
-        return [str(Path(path)) for path in named if is_memory(path, home)], command
+        paths = [normal(path, home) for path in written(command)]
+        return [path for path in paths if is_memory(path, home)], command
     return [], ""
+
+
+def written(command: str) -> list[str]:
+    """The files a Bash call writes, as shellparse reads it: where each command's output goes
+    (>, >>, >|, &>), and the files tee writes, behind sudo and the other wrappers too."""
+    try:
+        commands = shellparse.split(shellparse.plain(command))
+    except ValueError:  # a bad quote: bash refuses the call, so nothing is written
+        return []
+    files = []
+    for words, _, outputs, _, _ in commands:
+        files += outputs
+        run = shellparse.unwrapped(shellparse.after_keywords(words))
+        if run and os.path.basename(run[0]) == "tee":
+            files += run[1:]  # its flags too: none is a memory file
+    return files
+
+
+def after_edit(path: str, given: dict) -> str:
+    """The text an Edit leaves: its new string, and the file on disk with the edit made, so an
+    Edit that drops the marker line is read without it."""
+    old, new = given["old_string"], given["new_string"]
+    return new + "\n" + on_disk(path).replace(old, new, -1 if given.get("replace_all") else 1)
 
 
 def on_disk(path) -> str:
@@ -184,6 +224,9 @@ def main(stdin=None, stdout=None, stderr=None, home=None, state=None, now=None) 
     stderr = sys.stderr if stderr is None else stderr
     try:
         hook = json.loads(stdin.read())
+        if shellparse is None:
+            stderr.write(f"memory nudge: allowed, no shellparse.py beside {HERE} to read the call with\n")
+            return 0
         paths, text = targets(hook, Path.home() if home is None else home)
         if not paths:
             return 0
@@ -206,6 +249,7 @@ def main(stdin=None, stdout=None, stderr=None, home=None, state=None, now=None) 
         "permissionDecision": "deny",
         "permissionDecisionReason": WHY.format(marker=marker),
     }}) + "\n")
+    stdout.flush()  # before the log: a log that blocks must not hold the answer back
     log = os.environ.get(RULELOG)
     if log:
         try:

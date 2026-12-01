@@ -198,6 +198,19 @@ class TheMarker(Nudged):
             self.assertPassed(self.call("Edit", {"file_path": str(path), "old_string": "x", "new_string": "y"}),
                               "an edit of a file that is no memory")
 
+    def test_an_edit_that_removes_the_marker_line_is_denied(self):
+        """The file as it will be is what counts, not the file as it was."""
+        self.on_disk("lesson.md", f"A fact.\n{DEFAULT} no (a one-off)\n")
+        edit = {"file_path": str(self.memory / "lesson.md"), "old_string": f"{DEFAULT} no (a one-off)\n",
+                "new_string": ""}
+        self.assertDenied(self.call("Edit", edit), "an edit that drops the marker line")
+
+    def test_an_edit_of_every_marker_line_is_read_as_it_will_be(self):
+        self.on_disk("lesson.md", f"{DEFAULT} a\nA fact.\n{DEFAULT} a\n")
+        edit = {"file_path": str(self.memory / "lesson.md"), "old_string": f"{DEFAULT} a\n", "new_string": "",
+                "replace_all": True}
+        self.assertDenied(self.call("Edit", edit), "an edit that drops every marker line")
+
     def test_a_write_over_a_file_that_has_the_line_is_denied(self):
         self.on_disk("lesson.md", f"{DEFAULT} a check\n")
         self.assertDenied(self.write("lesson.md", "a new text\n"), "a Write that replaces the marker line")
@@ -282,6 +295,47 @@ class Bash(Nudged):
     def test_a_heredoc_with_a_marker_line_passes(self):
         command = f"cat > {self.memory}/lesson.md <<'EOF'\na fact\n{DEFAULT} a check\nEOF"
         self.assertPassed(self.bash(command), "a heredoc with a marker line")
+
+    def test_pair_tee_as_a_word_is_no_write_tee_as_the_program_is(self):
+        self.assertPassed(self.bash("grep tee ~/.claude/projects/-home-x-repo/memory/lesson.md"),
+                          "a grep for the word tee in a memory")
+        self.assertDenied(self.bash("grep x a.txt | tee ~/.claude/projects/-home-x-repo/memory/lesson.md"),
+                          "a grep piped into tee")
+
+    def test_a_heredoc_body_that_names_a_write_is_text(self):
+        command = f"cat > {self.tmp}/save.sh <<'EOF'\necho x > ~/.claude/projects/-home-x-repo/memory/lesson.md\nEOF"
+        self.assertPassed(self.bash(command), "a script that only mentions a memory write, saved elsewhere")
+
+    def test_a_redirect_in_quoted_text_is_no_write(self):
+        self.assertPassed(self.bash('echo "x > ~/.claude/projects/-home-x-repo/memory/lesson.md"'),
+                          "a > inside a quoted string")
+
+    def test_tee_behind_sudo_a_shell_word_or_by_its_path_is_a_write(self):
+        for command in ("echo x | sudo tee -a ~/.claude/projects/-home-x-repo/memory/lesson.md",
+                        "echo x | { tee ~/.claude/projects/-home-x-repo/memory/lesson.md; }",
+                        "echo x | /usr/bin/tee ~/.claude/projects/-home-x-repo/memory/lesson.md"):
+            with self.subTest(command=command):
+                self.assertDenied(self.bash(command, session=command), command)
+
+    def test_a_quoted_path_with_a_space_is_a_write(self):
+        self.assertDenied(self.bash('echo x > "$HOME/.claude/projects/-home-x-repo/memory/my note.md"'),
+                          "a redirect to a quoted memory path with a space")
+
+    def test_each_redirect_into_a_file_is_a_write(self):
+        for op in (">", ">>", ">|", "&>", "1>"):
+            with self.subTest(op=op):
+                command = f"echo x {op} ~/.claude/projects/-home-x-repo/memory/lesson.md"
+                self.assertDenied(self.bash(command, session=op), command)
+
+    def test_a_bad_quote_passes_silently(self):
+        """bash refuses such a call, so nothing is written."""
+        self.assertPassed(self.bash("echo 'x > ~/.claude/projects/-home-x-repo/memory/lesson.md"), "a bad quote")
+
+    def test_pair_a_dot_dot_path_is_the_memory_it_names(self):
+        self.assertDenied(self.call("Write", {"file_path": f"{self.memory}/../memory/lesson.md", "content": "x"}),
+                          "a Write through memory/../memory/")
+        self.assertPassed(self.bash("echo x >> ~/.claude/projects/-home-x-repo/../-home-x-repo/memory/lesson.md"),
+                          "a Bash write of the same file through another ..")
 
 
 class TheConfig(Nudged):
@@ -425,6 +479,26 @@ class TheRuleLog(Nudged):
                 self.assertEqual(sorted(path.name for path in self.tmp.iterdir()),
                                  ["a project", "memory-nudge.json"])
 
+    def test_the_answer_is_flushed_before_the_log_is_opened(self):
+        """⚠️ A log that blocks (a named pipe, a slow mount) gets the hook killed at its
+        timeout: an answer still in stdout's buffer then never reaches the harness."""
+
+        class Buffered(io.StringIO):
+            flushed = False
+
+            def flush(self):
+                self.flushed = True
+
+        stdout = Buffered()
+        seen = []
+        with mock.patch.dict(os.environ, {"BF_GUARDS_RULELOG": str(self.log), "CLAUDE_PROJECT_DIR": str(self.project)}), \
+                mock.patch.object(m, "log_refusal", side_effect=lambda *a: seen.append(stdout.flushed)):
+            m.main(io.StringIO(json.dumps(self.payload("Write", {"file_path": str(self.memory / "a.md"),
+                                                                  "content": "x"}))),
+                   stdout, io.StringIO(), home=self.home, state=self.state, now=lambda: NOW)
+        self.assertIn('"deny"', stdout.getvalue())
+        self.assertEqual(seen, [True], "the log was opened before the answer was flushed")
+
     def test_a_log_that_cannot_be_written_leaves_the_answer_as_it_is(self):
         good = self.write("lesson.md", session="s1")
         out, err = self.write("lesson.md", session="s2", env={"BF_GUARDS_RULELOG": str(self.tmp / "gone" / "r.jsonl")})
@@ -459,12 +533,23 @@ class AsTheHarnessRunsIt(Nudged):
         answer = answer_of(self.run_script(self.first_write(), flags=("-I",)))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
 
-    def test_alone_in_a_folder_it_denies(self):
-        """It needs no other file of the pack beside it."""
+    def copied(self, *names: str) -> Path:
+        """A folder holding copies of these guards/ files, as an install puts them."""
         folder = self.tmp / "hooks"
         folder.mkdir()
-        shutil.copy(GUARD, folder / GUARD.name)
-        answer = answer_of(self.run_script(self.first_write(), guard=folder / GUARD.name))
+        for name in names:
+            shutil.copy(GUARD.parent / name, folder / name)
+        return folder / GUARD.name
+
+    def test_without_its_reader_beside_it_it_allows_and_says_so(self):
+        """⚠️ A nudge copied without shellparse.py must not block every call."""
+        done = self.run_script(self.first_write(), guard=self.copied("memory_nudge.py"))
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
+        self.assertIn("shellparse.py", done.stderr)
+        self.assertEqual(done.stderr.count("\n"), 1, done.stderr)
+
+    def test_pair_with_its_reader_and_nothing_else_it_denies(self):
+        answer = answer_of(self.run_script(self.first_write(), guard=self.copied("memory_nudge.py", "shellparse.py")))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
 
     def test_the_config_comes_from_the_project_the_harness_names(self):
@@ -486,13 +571,14 @@ class TheModule(unittest.TestCase):
         self.assertRegex(getattr(m, "__version__", ""), r"^\d+\.\d+\.\d+$")
 
     @unittest.skipUnless(hasattr(sys, "stdlib_module_names"), "Python 3.10 or newer names the standard library")
-    def test_it_imports_only_the_standard_library(self):
+    def test_it_imports_only_the_standard_library_and_its_reader(self):
         tree = ast.parse(GUARD.read_text(encoding="utf-8"))
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
                     for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree)
                      if isinstance(node, ast.ImportFrom) and node.module and node.level == 0}
-        self.assertEqual(sorted(imported - set(sys.stdlib_module_names) - {"__future__"}), [])
+        self.assertIn("shellparse", imported)
+        self.assertEqual(sorted(imported - set(sys.stdlib_module_names) - {"__future__", "shellparse"}), [])
 
     def test_it_carries_no_rule_id_or_ticket_number(self):
         text = GUARD.read_text(encoding="utf-8")
@@ -538,12 +624,15 @@ GAPS = {
                              "pathlib.Path('~/.claude/projects/p/memory/a.md').expanduser().write_text('x')\""}),
     "`cd ~/.claude/projects/p/memory && echo x > a.md`":
         ("Bash", {"command": "cd ~/.claude/projects/p/memory && echo x > a.md"}),
-    "`echo x > \"$HOME/.claude/projects/p/memory/my note.md\"`":
-        ("Bash", {"command": 'echo x > "$HOME/.claude/projects/p/memory/my note.md"'}),
+    "`bash -c 'echo x > ~/.claude/projects/p/memory/a.md'`":
+        ("Bash", {"command": "bash -c 'echo x > ~/.claude/projects/p/memory/a.md'"}),
+    "`ls 2> ~/.claude/projects/p/memory/a.md`": ("Bash", {"command": "ls 2> ~/.claude/projects/p/memory/a.md"}),
     "`MultiEdit`": ("MultiEdit", {"file_path": "~/.claude/projects/p/memory/a.md", "edits": []}),
+    "`NotebookEdit`": ("NotebookEdit", {"notebook_path": "~/.claude/projects/p/memory/a.md", "new_source": "x"}),
     "`CLAUDE_CONFIG_DIR`": None,
     "a `.claude/guards.json` that is a named pipe": None,
     "a `BF_GUARDS_RULELOG` that is a named pipe": None,
+    "writes you make yourself": None,
 }
 
 
@@ -569,7 +658,7 @@ class TheReadme(Nudged):
         """Copy each guards/ file the install steps name into the project's .claude/hooks/."""
         steps = section().split("### Install by hand", 1)[1].split("\n### ", 1)[0]
         named = sorted(set(re.findall(r"`guards/([\w.]+\.py)`", steps)))
-        self.assertEqual(named, ["memory_nudge.py"])
+        self.assertEqual(named, ["memory_nudge.py", "shellparse.py"])
         target = self.project / ".claude" / "hooks"
         target.mkdir(parents=True, exist_ok=True)
         for name in named:
@@ -597,6 +686,25 @@ class TheReadme(Nudged):
         answer = answer_of(self.run_entry(payload))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
         self.assertIsNone(answer_of(self.run_entry(payload)))
+
+    def test_pair_the_user_level_command_runs_as_written(self):
+        """The README's command for every project at once, from ~/.claude/hooks/."""
+        steps = section().split("### Install by hand", 1)[1].split("\n### ", 1)[0]
+        commands = [" ".join(span.split()) for span in re.findall(r"`([^`]*~/\.claude/hooks/memory_nudge\.py[^`]*)`",
+                                                                   steps)]
+        self.assertEqual(len(commands), 1, f"one user-level command, got {commands}")
+        target = self.home / ".claude" / "hooks"
+        target.mkdir(parents=True)
+        self.install_as_the_readme_says()
+        for name in ("memory_nudge.py", "shellparse.py"):
+            shutil.copy(self.project / ".claude" / "hooks" / name, target / name)
+        env = {key: value for key, value in os.environ.items() if key not in UNSET}
+        env.update({"CLAUDE_PROJECT_DIR": str(self.project), "HOME": str(self.home), "TMPDIR": str(self.tmp)})
+        payload = json.dumps(self.payload("Write", {"file_path": str(self.memory / "lesson.md"), "content": "x"}))
+        answers = [answer_of(subprocess.run(["bash", "-c", commands[0]], input=payload, cwd=self.tmp, env=env,
+                                            capture_output=True, text=True, timeout=LIMIT, check=False))
+                   for _ in range(2)]
+        self.assertEqual([answer and answer["permissionDecision"] for answer in answers], ["deny", None])
 
     def test_a_missing_copy_never_blocks_a_write(self):
         """⚠️ Exit 2 from a PreToolUse hook blocks the call, and `python3` exits 2 on a

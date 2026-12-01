@@ -604,10 +604,12 @@ memory file and session:
 
 - the first `Write` or `Edit` of a memory file,
   `~/.claude/projects/<project>/memory/<name>.md`
-- the first Bash call that writes one with a redirect (`>`, `>>`) or `tee`,
-  with any flags. `~`, `$HOME` and `${HOME}` are read as your home, and `//`
-  or `/./` in a path as `/`, so a Bash write and a `Write` of one file count
-  once.
+- the first Bash call that writes one: a redirect of a command's output
+  (`>`, `>>`, `>|`, `&>`), or `tee` with any flags, behind `sudo` too. It
+  reads the call with `shellparse`, as `push_guard` does, so quotes and
+  chains are read as bash reads them. A path that starts with `~`, `$HOME`
+  or `${HOME}` is read as your home, and `//`, `/./` and `..` are folded, so
+  a Bash write and a `Write` of one file count once.
 
 The denial asks whether a gate in code could do the memory's job, and asks
 for one line in the memory: `Deterministic: <the gate>` or `Deterministic: no
@@ -619,20 +621,25 @@ It allows:
 - a write whose new text holds a line that starts with the marker,
   `Deterministic:` by default. A bold, list or quote mark before it is fine,
   as in `**Deterministic:**`. For an `Edit`, the line may already be in the
-  file.
+  file, unless the edit removes it.
 - the index: `echo '- [A](a.md)' >> ~/.claude/projects/p/memory/MEMORY.md`
-- a read: `cat ~/.claude/projects/p/memory/a.md`
+- a read: `cat ~/.claude/projects/p/memory/a.md`, `grep tee
+  ~/.claude/projects/p/memory/a.md`
+- text that only mentions a write: `echo "x > ~/.claude/projects/p/memory/a.md"`
 - a file that is no memory: `echo x > ~/.claude/projects/p/notes.md`, a
   `.txt` file, a file in a subfolder of `memory/`
 
 It remembers which files it has asked about in one JSON file per user in
 the temp folder, `memory-nudge-<uid>.json`, so a new session asks again. A
-state file it cannot read starts over.
+state file it cannot read starts over. Two memory writes in one turn, which
+run their hooks at the same moment, can each miss the other's record: one of
+those files may then be asked about twice.
 
 It never blocks a write because of its own trouble. If the input cannot be
-read, the state file cannot be written, or anything goes wrong inside the
-nudge, the write is allowed, with one line on stderr. A denial it cannot
-remember is no denial, since it would deny that file forever.
+read, the state file cannot be written, `shellparse.py` is not beside it,
+or anything goes wrong inside the nudge, the write is allowed, with one line
+on stderr. A denial it cannot remember is no denial, since it would deny
+that file forever.
 
 It denies for every session that loads it, a person's own Claude Code
 session too: it does not know who is asking.
@@ -642,8 +649,10 @@ It does not catch everything. These are allowed today:
 - a file written by a program, not a redirect or `tee`: `cp draft.md
   ~/.claude/projects/p/memory/a.md`, `python3 -c '...'`
 - a relative path: `cd ~/.claude/projects/p/memory && echo x > a.md`
-- a quoted path with a space in it: `echo x >
-  "$HOME/.claude/projects/p/memory/my note.md"`
+- a command inside a string another program runs: `bash -c 'echo x >
+  ~/.claude/projects/p/memory/a.md'`, and the shell reader's other gaps that
+  `push_guard`'s list names
+- stderr into a memory file: `ls 2> ~/.claude/projects/p/memory/a.md`
 - a `MultiEdit` or `NotebookEdit` of a memory file
 - a memory folder under a `CLAUDE_CONFIG_DIR` other than `~/.claude`
 - a `.claude/guards.json` that is a named pipe, as for `push_guard`
@@ -655,8 +664,9 @@ It does not catch everything. These are allowed today:
 
 Requires `python3` (3.9 or newer). No packages.
 
-1. Copy [`guards/memory_nudge.py`](guards/memory_nudge.py) to
-   `.claude/hooks/` in your project. It needs no other file.
+1. Copy [`guards/memory_nudge.py`](guards/memory_nudge.py) and
+   [`guards/shellparse.py`](guards/shellparse.py), the shell reader it
+   imports, to `.claude/hooks/` in your project. Both go in the same folder.
 2. Add this hook entry to the project's `.claude/settings.json`. If the file
    already has a `PreToolUse` list, add the item to it.
 
@@ -679,13 +689,13 @@ Requires `python3` (3.9 or newer). No packages.
 }
 ```
 
-3. Commit the file, as for `compose_guard`, so every clone is nudged.
+3. Commit the files, as for `compose_guard`, so every clone is nudged.
 
 The `|| true` is there for the same reason as for `compose_guard`: a moved
 file must not block every write.
 
-Memories are kept per user, so the nudge fits every project at once: put the
-file in `~/.claude/hooks/` and the same entry in `~/.claude/settings.json`,
+Memories are kept per user, so the nudge fits every project at once: put both
+files in `~/.claude/hooks/` and the same entry in `~/.claude/settings.json`,
 with `python3 ~/.claude/hooks/memory_nudge.py || true` as the command.
 
 ### Configure (optional)
@@ -706,10 +716,12 @@ With no config the marker is `Deterministic:`. A project can name its own in
 
 A marker the nudge cannot use keeps `Deterministic:`: one that is not a
 string, or holds no letter or digit, since `""` or `"-"` would match most
-lines. So no config makes the line optional or turns the nudge off. A file
-the nudge cannot read (broken JSON, say) keeps the default too. The file is
-read from `$CLAUDE_PROJECT_DIR`, as for the other guards; all of them can
-share it, each in its own section.
+lines. So no config makes the line optional. A file the nudge cannot read
+(broken JSON, say) keeps the default too. Choose words only that line
+starts with: a marker most memories already hold, such as `name:` from
+their frontmatter, lets them pass at once. The file is read from
+`$CLAUDE_PROJECT_DIR`, as for the other guards; all of them can share it,
+each in its own section.
 
 ### Log each denial (optional)
 
