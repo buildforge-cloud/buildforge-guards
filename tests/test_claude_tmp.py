@@ -50,8 +50,8 @@ class OwnRoot(unittest.TestCase):
         self.assertEqual(t.own_root({"CLAUDE_CODE_TMPDIR": "x", "TMPDIR": "tmp"}), at("/tmp"))
         self.assertEqual(t.own_root({"CLAUDE_CODE_TMPDIR": "/x", "TMPDIR": "tmp"}), at("/x"))
 
-    def test_a_folder_named_with_a_trailing_slash_is_the_same_folder(self):
-        self.assertEqual(t.own_root({"CLAUDE_CODE_TMPDIR": "/x/"}), at("/x"))
+    def test_a_folder_named_with_a_doubled_or_trailing_slash_is_the_same_folder(self):
+        self.assertEqual(t.own_root({"CLAUDE_CODE_TMPDIR": "/x//y/"}), at("/x/y"))
 
     def test_another_user_s_uid(self):
         self.assertEqual(t.own_root({"CLAUDE_CODE_TMPDIR": "/x"}, uid=99999), "/x/claude-99999")
