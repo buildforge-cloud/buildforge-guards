@@ -182,6 +182,24 @@ class AfterKeywords(unittest.TestCase):
         self.assertEqual(after_keywords(["git", "push", "if"]), ["git", "push", "if"])
 
 
+class GitVerb(unittest.TestCase):
+    """git_verb(): the words from git's verb on, past git's own options; one table for every guard."""
+
+    def test_each_option_that_takes_a_value_is_skipped_with_it(self):
+        for start in (["-C", "dir"], ["-c", "a=b"], ["--git-dir", "x"], ["--work-tree", "x"], ["--namespace", "x"],
+                      ["--config-env", "a=B"], ["--attr-source", "x"]):
+            with self.subTest(start=start):
+                self.assertEqual(shellparse.git_verb([*start, "push", "origin"]), ["push", "origin"])
+
+    def test_pair_an_option_with_no_value_or_a_joined_one_is_skipped_alone(self):
+        self.assertEqual(shellparse.git_verb(["--no-pager", "show", "x"]), ["show", "x"])
+        self.assertEqual(shellparse.git_verb(["--git-dir=/x", "show"]), ["show"])
+
+    def test_options_with_no_verb_after_them_are_no_verb(self):
+        self.assertEqual(shellparse.git_verb(["-C"]), [])
+        self.assertEqual(shellparse.git_verb([]), [])
+
+
 class TheModule(unittest.TestCase):
     def test_it_has_a_version(self):
         self.assertRegex(getattr(shellparse, "__version__", ""), r"^\d+\.\d+\.\d+$")

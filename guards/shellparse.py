@@ -22,6 +22,7 @@ imports it (README.md).
 - A backslash at a line's end joins the next line to it, as bash does.
 - The program behind `VAR=val` and the WRAPPERS, with their options, and
   behind the shell words a command may follow (`if`, `then`, `!`, `{`, `time`).
+- git's verb, past git's own options and their values (git_verb(), GIT_TAKES).
 
 ## What it does not read
 
@@ -40,7 +41,7 @@ import os
 import re
 import shlex
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 OPERATORS = "();<>|&\n"  # shlex's own set and the new line
 WORD_START = " \t\n;&|()<>"  # after one of these (or at the start) a new word begins
@@ -76,6 +77,8 @@ WRAPPERS = {
                 "--index-url", "-i", "--extra-index-url", "--find-links", "-f"), 0),
 }
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"}  # a command may follow one
+# git's own options that take the next word, before its verb: one table for every guard that reads git
+GIT_TAKES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
 
 
 def line_end(command, at):
@@ -242,6 +245,15 @@ def unwrapped(words):
         while at < len(words) and words[at].startswith("-"):
             at += 2 if words[at] in takes else 1
         at += positional
+    return words[at:]
+
+
+def git_verb(words):
+    """The words from git's verb on, past its own options (-C <dir>, -c <k=v>, --namespace <x>,
+    --no-pager): words is what follows `git`."""
+    at = 0
+    while at < len(words) and words[at].startswith("-"):
+        at += 2 if words[at] in GIT_TAKES else 1
     return words[at:]
 
 
