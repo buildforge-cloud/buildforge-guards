@@ -14,9 +14,10 @@ own tests.
 
 [`shellparse`](guards/shellparse.py) and [`claude_tmp`](guards/claude_tmp.py)
 are no guards. `shellparse` is the shell reader `push_guard` and
-`context_guard` import to read a Bash call as the commands it runs;
-`claude_tmp` tells `context_guard` where Claude Code keeps the session's
-scratchpad. Copy each beside the guard that imports it.
+`context_guard` import to read a Bash call as the commands it runs; copy it
+beside them. `claude_tmp` finds where Claude Code keeps a session's
+scratchpad, for a hook of your own that exempts it from `context_guard`'s
+`write` rule.
 
 ## compose_guard
 
@@ -361,8 +362,8 @@ time, unless something stops it. This guard stops it: the call is refused,
 and the refusal says what works instead, most often a subagent.
 
 It is for such a session only. In a session that writes code itself it would
-refuse most of the work: every `Write` and `Edit` outside the folders you
-exempt, and every read of over 60 lines of source.
+refuse most of the work: every `Write` and `Edit`, and every read of over 60
+lines of source.
 
 The guard is a `PreToolUse` hook on `Bash`, `Read`, `Write`, `Edit`,
 `MultiEdit` and `NotebookEdit`. It refuses, by rule:
@@ -385,7 +386,7 @@ The guard is a `PreToolUse` hook on `Bash`, `Read`, `Write`, `Edit`,
   heredoc fed to an interpreter
 - `write`: file text in the chat: a heredoc of over 5 lines written to a file
   through `cat` or `tee`, and every `Write`, `Edit`, `MultiEdit` and
-  `NotebookEdit` outside the folders you exempt (see below)
+  `NotebookEdit`, but in a folder a hook of your own exempts (see below)
 - `output`: `gh api` with `-o` or `--output`, which `gh api` does not have:
   the call fails and prints its whole help
 - `git-output`: `git show` or `git cat-file` with `-o` or `--output`: `git
@@ -416,8 +417,8 @@ It allows:
   diff 5'`), a heredoc body, a quoted string
 
 It never blocks work because of its own trouble. If the input cannot be read,
-if `shellparse.py` or `claude_tmp.py` is not beside it, or if anything goes
-wrong inside the guard, the call is allowed; the last two say why on stderr.
+if `shellparse.py` is not beside it, or if anything goes wrong inside the
+guard, the call is allowed; the last two say why on stderr.
 
 It refuses for every session that loads it, a person's own Claude Code
 session too: it does not know who is asking.
@@ -438,14 +439,20 @@ It does not catch everything. These are allowed today:
 - a program it does not count: a here-string (`python3 <<< "print(1)"`),
   `perl -E`, `gawk`, a heredoc piped into an interpreter (`cat <<'EOF' |
   python3`), and a script written to a file and then run
-- a git option it does not know that takes a value, before `show`: `git
-  --namespace x show HEAD:a --output=b`
+- a program after an interpreter's option that takes a value: `bash -o
+  pipefail -c '...'` is not counted, however long its script
+- `-n` in a group of flags: `tail -qn 500 app.py`, `head -vn 500 app.py`
+- an Accept header joined to its flag: `gh api repos/OWNER/REPO/pulls/5
+  -H'Accept: application/vnd.github.diff'`
+- a commit's files kept whole: `gh api repos/OWNER/REPO/commits/abc --jq
+  .files` passes as a filter that names a field, but each file in `.files`
+  holds its patch
 - a command inside a string another program runs: `bash -c 'gh pr diff 5'`,
   `eval 'gh pr diff 5'`, `echo "$(gh pr diff 5)"`, and the shell reader's
   other gaps that `push_guard`'s list names
-- its own config: an agent can raise a limit with one short command, as in
-  `echo '{"context_guard": {"max_source": 5000}}' > .claude/guards.json`
 - a `.claude/guards.json` that is a named pipe, as for `push_guard`
+- a `BF_GUARDS_RULELOG` that is a named pipe: the refusal is written, then
+  the guard waits on the log until the hook's timeout
 - commands you run yourself: it sees only the agent's calls
 
 And it refuses some calls that are fine:
@@ -453,25 +460,24 @@ And it refuses some calls that are fine:
 - a short loop, or a short heredoc fed to an interpreter, in a call that
   also holds long text, such as a long `--body`: the whole call counts as
   the program.
-- a `Write` or `Edit` of any size outside the exempt folders. That is on
-  purpose: the session it is for hands file work to a subagent.
+- a `Write` or `Edit` of any size, but in a folder a hook of your own
+  exempts. That is on purpose: the session it is for hands file work to a
+  subagent.
 - a `MultiEdit` or `NotebookEdit` in an exempt folder: there only `Write`
   and `Edit` pass. Use `Edit`.
 - a byte count of a source file, such as `head -c 200 app.py`: `-c` and
   `--bytes` are counted as the whole file.
-- a `Write` in your scratchpad when Claude Code keeps it under a folder only
-  `$TMP` or `$TEMP` names: the guard looks for it under
-  `$CLAUDE_CODE_TMPDIR`, `$TMPDIR` and `/tmp`.
+- a `Write` in a scratchpad your hook exempts with `claude_tmp`, when Claude
+  Code keeps it under a folder only `$TMP` or `$TEMP` names: `claude_tmp`
+  looks under `$CLAUDE_CODE_TMPDIR`, `$TMPDIR` and `/tmp`.
 
 ### Install by hand
 
 Requires `python3` (3.9 or newer). No packages.
 
-1. Copy [`guards/context_guard.py`](guards/context_guard.py),
+1. Copy [`guards/context_guard.py`](guards/context_guard.py) and
    [`guards/shellparse.py`](guards/shellparse.py), the shell reader it
-   imports, and [`guards/claude_tmp.py`](guards/claude_tmp.py), which finds
-   the session's scratchpad, to `.claude/hooks/` in your project. All three
-   go in the same folder.
+   imports, to `.claude/hooks/` in your project. Both go in the same folder.
 2. Add this hook entry to the project's `.claude/settings.json`. If the file
    already has a `PreToolUse` list, add the item to it.
 
@@ -499,22 +505,20 @@ Requires `python3` (3.9 or newer). No packages.
 The `|| true` is there for the same reason as for `compose_guard`: a moved
 file must not block every call.
 
-To guard every project on your machine at once, put the three files in
+To guard every project on your machine at once, put both files in
 `~/.claude/hooks/` and the same entry in `~/.claude/settings.json`, with
 `python3 ~/.claude/hooks/context_guard.py || true` as the command.
 
 ### Configure (optional)
 
-With no config the guard uses the limits above, and no folder is exempt from
-the `write` rule. A project can change them in `.claude/guards.json`:
+With no config the guard uses the limits above. A project can lower them in
+`.claude/guards.json`, never raise them:
 
 ```json
 {
   "context_guard": {
-    "max_source": 120,
-    "max_lines": 500,
-    "scratchpad": true,
-    "memory": true
+    "max_source": 40,
+    "max_lines": 200
   }
 }
 ```
@@ -524,26 +528,35 @@ the `write` rule. A project can change them in `.claude/guards.json`:
 - `max_source` (60): lines of a source file one read shows.
 - `max_program` (600): characters of the programs typed into one Bash call.
 - `max_text` (5): lines of a heredoc written to a file through Bash.
-- `scratchpad`: `true` exempts the session's own scratchpad, the folder
-  Claude Code makes for each session under `$CLAUDE_CODE_TMPDIR`, `$TMPDIR`
-  or `/tmp`. A `Write` there passes up to `max_scratch` (60) lines, an `Edit`
-  up to `max_edit` (20) lines of old and new text together.
-- `memory`: `true` exempts each project's memory folder under
+- `max_scratch` (60), `max_memory` (20) and `max_edit` (20): the sizes of a
+  write in a folder a hook of your own exempts (below).
+
+The config can only tighten the guard, as for the other guards. A limit
+above its default is ignored, as a limit that is not a whole number of 0 or
+more is, so one file write, the agent's own too, cannot loosen the guard.
+Nor can the config exempt a folder. A file the guard cannot read (broken
+JSON, say) keeps every default. The file is read from `$CLAUDE_PROJECT_DIR`,
+as for the other guards; all three can share it, each in its own section.
+
+### Exempt a folder, from a hook of your own (optional)
+
+The hook above exempts no folder from the `write` rule. A hook of your own
+that imports the guard can, in code, where a file the agent writes cannot
+reach: `context_guard.refusal(hook, settings, scratchpads=..., memories=...)`
+returns the rule and the reason a call is refused under, or `None`.
+
+- `scratchpads`: folders that each hold `<project>/<session id>/scratchpad/`.
+  [`claude_tmp`](guards/claude_tmp.py)'s `own_roots()` gives the ones Claude
+  Code makes, under `$CLAUDE_CODE_TMPDIR`, `$TMPDIR` or `/tmp`. A `Write` in
+  the session's own scratchpad passes up to `max_scratch` lines, an `Edit`
+  up to `max_edit` lines of old and new text together.
+- `memories`: folders that each hold `<project>/memory/`, such as
   `~/.claude/projects`. A `Write` of a new file there passes up to
-  `max_memory` (20) lines, an `Edit` up to `max_edit` (20). A `Write` over a
-  file that exists is refused: it could drop a memory, and an `Edit` shows
-  the change.
+  `max_memory` lines, an `Edit` up to `max_edit`. A `Write` over a file that
+  exists is refused: it could drop a memory, and an `Edit` shows the change.
 
 A write in an exempt folder is also at most 8,000 bytes, so one long line
 does not pass where many short ones would not.
-
-This config, unlike the other guards', can loosen its guard: a limit can go
-up as well as down, and an exemption lets writes through. Its rules cost
-tokens, not live systems. A limit that is not a whole number of 0 or more
-keeps its default, an exemption is on only for `true`, and a file the guard
-cannot read (broken JSON, say) keeps every default. The file is read from
-`$CLAUDE_PROJECT_DIR`, as for the other guards; all three can share it, each
-in its own section.
 
 ### Log each refusal (optional)
 

@@ -79,7 +79,8 @@ class InAFolder(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.tmp = Path(scratch.name) / "a folder"
         self.tmp.mkdir()
-        self.settings = dict(g.DEFAULTS)
+        self.settings = dict(g.LIMITS)
+        self.folders = {}  # the folders the caller of refusal() exempts from the write rule: none
         for name, count in self.FILES.items():
             self.file(name, count)
 
@@ -94,7 +95,7 @@ class InAFolder(unittest.TestCase):
                 "tool_input": tool_input, **extra}
 
     def found(self, tool: str, tool_input: dict, **extra):
-        return g.refusal(self.hook(tool, tool_input, **extra), self.settings)
+        return g.refusal(self.hook(tool, tool_input, **extra), self.settings, **self.folders)
 
     def assertRefused(self, tool: str, tool_input: dict, rule: str | None = None, **extra) -> str:
         found = self.found(tool, tool_input, **extra)
@@ -559,6 +560,8 @@ OUTPUT = [
     *[(f"{start} show HEAD:x --output=y", "git-output")
       for start in ("git -C /clone", "git -c core.pager=cat", "git --git-dir /clone/.git", "git --work-tree /clone",
                     "git --git-dir=/clone/.git", "git --no-pager", "git -C /clone --no-pager -c a=b")],
+    *[(f"git {option} show HEAD:a --output=b", "git-output")
+      for option in ("--namespace x", "--config-env a=B", "--attr-source x")],  # push_guard's git options
     ("cd /x && git show HEAD:x --output=y", "git-output"),
     ("git status; git show HEAD:x --output=y", "git-output"),
     ("timeout 30 git show HEAD:x -o y", "git-output"),
@@ -749,9 +752,9 @@ class TheReadRule(InAFolder):
 
 class TheWriteRule(InAFolder):
     """File text written through Write, Edit, MultiEdit or NotebookEdit is refused,
-    but in a folder the settings exempt: the session's own scratchpad (a Write up
-    to 60 lines, an Edit up to 20) and a memory folder (a new file up to 20, an
-    Edit up to 20). With no folder exempt, each one is refused."""
+    but in a folder the caller of refusal() exempts: the session's own scratchpad
+    (a Write up to 60 lines, an Edit up to 20) and a memory folder (a new file up
+    to 20, an Edit up to 20). With no folder exempt, each one is refused."""
 
     def setUp(self):
         super().setUp()
@@ -760,7 +763,7 @@ class TheWriteRule(InAFolder):
         self.memory = self.tmp / "projects" / "-proj-x" / "memory"
         self.memory.mkdir(parents=True)
         (self.memory / "MEMORY.md").write_text("- [A](a.md) - one\n- [B](b.md) - two\n", encoding="utf-8")
-        self.settings.update(scratchpads=(str(self.tmp / "claude-1"),), memories=(str(self.tmp / "projects"),))
+        self.folders = {"scratchpads": (str(self.tmp / "claude-1"),), "memories": (str(self.tmp / "projects"),)}
 
     def write(self, path, content) -> dict:
         return {"file_path": str(path), "content": content}
@@ -858,7 +861,7 @@ class TheWriteRule(InAFolder):
         self.assertRefused("MultiEdit", {"file_path": str(self.scratch / "n.md"), "edits": []}, "write")
 
     def test_pair_with_no_folder_exempt_each_write_is_refused(self):
-        self.settings.update(scratchpads=(), memories=())
+        self.folders = {}
         self.assertRefused("Write", self.write(self.scratch / "body.md", "x\n"), "write")
         self.assertRefused("Write", self.write(self.memory / "new.md", "x\n"), "write")
         self.assertRefused("Edit", self.edit(self.memory / "a.md", "x", "y"), "write")
@@ -867,7 +870,7 @@ class TheWriteRule(InAFolder):
         why = self.assertRefused("Write", self.write(self.tmp / "n.md", "x\n"), "write")
         for limit in ("up to 60 lines", "up to 20", "up to 5 lines"):
             self.assertIn(limit, why)
-        self.settings.update(scratchpads=(), memories=())
+        self.folders = {}
         why = self.assertRefused("Write", self.write(self.tmp / "n.md", "x\n"), "write")
         self.assertNotIn("scratchpad", why)
         self.assertNotIn("memory", why)
@@ -1005,9 +1008,11 @@ class TheRuleLog(InAFolder):
 
 
 class TheConfig(InAFolder):
-    """`.claude/guards.json`, section `context_guard`, read from `$CLAUDE_PROJECT_DIR`:
-    each limit moves its rule's threshold; a value the guard cannot use keeps
-    that limit's default; `scratchpad` and `memory` (true) exempt those folders."""
+    """`.claude/guards.json`, section `context_guard`, read from `$CLAUDE_PROJECT_DIR`.
+    ⚠️ **It can only tighten the guard**: a lower limit moves its rule's threshold,
+    but a raise is ignored, as a value the guard cannot use is, and so is an
+    exemption: only the caller of refusal() exempts a folder. One file write, the
+    agent's own too, must not loosen the guard."""
 
     def setUp(self):
         super().setUp()
@@ -1029,51 +1034,74 @@ class TheConfig(InAFolder):
         with mock.patch.dict(os.environ, {"HOME": str(self.home), **(environ or {})}):
             return g.load_config(str(self.tmp))
 
-    def test_no_file_is_the_defaults(self):
-        self.assertEqual(self.loaded(), g.DEFAULTS)
-
-    def test_the_defaults(self):
-        self.assertEqual(g.DEFAULTS, {"max_lines": 300, "max_source": 60, "max_program": 600, "max_text": 5,
-                                      "max_scratch": 60, "max_memory": 20, "max_edit": 20, "scratchpads": (),
-                                      "memories": ()})
-
-    # (key, value, a call refused under it, a call it lets pass): each limit moves
-    # its own rule, in both directions.
-    MOVES = [
-        ("max_source", 10, ("Read", "s11.py"), ("Read", "s10.py")),
-        ("max_source", 120, ("Read", "s121.py"), ("Read", "s120.py")),
-        ("max_lines", 50, ("Read", "t51.txt"), ("Read", "t50.txt")),
-        ("max_lines", 1000, ("Read", "t1001.txt"), ("Read", "t1000.txt")),
-        ("max_program", 100, ("Bash", f'python3 -c "{inline(101)}"'), ("Bash", f'python3 -c "{inline(100)}"')),
-        ("max_program", 1000, ("Bash", f'python3 -c "{inline(1001)}"'), ("Bash", f'python3 -c "{inline(1000)}"')),
-        ("max_text", 2, ("Bash", heredoc("cat > x.md", 3)), ("Bash", heredoc("cat > x.md", 2))),
-        ("max_text", 30, ("Bash", heredoc("cat > x.md", 31)), ("Bash", heredoc("cat > x.md", 30))),
-    ]
-
     def call(self, kind: str, what: str) -> dict:
         if kind == "Bash":
             return self.hook("Bash", {"command": what})
         count = int(re.sub(r"\D", "", what))
         return self.hook("Read", {"file_path": self.file(what, count)})
 
-    def test_each_limit_moves_its_rule_both_ways(self):
-        for key, value, refused, passes in self.MOVES:
+    def test_no_file_is_the_defaults(self):
+        self.assertEqual(self.loaded(), g.LIMITS)
+
+    def test_the_defaults(self):
+        self.assertEqual(g.LIMITS, {"max_lines": 300, "max_source": 60, "max_program": 600, "max_text": 5,
+                                    "max_scratch": 60, "max_memory": 20, "max_edit": 20})
+
+    # (key, a lower value, a call refused under it, a call it lets pass)
+    LOWERS = [
+        ("max_source", 10, ("Read", "s11.py"), ("Read", "s10.py")),
+        ("max_lines", 50, ("Read", "t51.txt"), ("Read", "t50.txt")),
+        ("max_program", 100, ("Bash", f'python3 -c "{inline(101)}"'), ("Bash", f'python3 -c "{inline(100)}"')),
+        ("max_text", 2, ("Bash", heredoc("cat > x.md", 3)), ("Bash", heredoc("cat > x.md", 2))),
+    ]
+
+    def test_a_lower_limit_moves_its_rule(self):
+        for key, value, refused, passes in self.LOWERS:
             with self.subTest(key=key, value=value):
                 self.configure(**{key: value})
                 settings = self.loaded()
                 self.assertIsNotNone(g.refusal(self.call(*refused), settings), f"{refused} passed")
                 self.assertIsNone(g.refusal(self.call(*passes), settings), f"{passes} was refused")
 
+    # (key, a raised value, a call the default refuses)
+    RAISES = [
+        ("max_source", 120, ("Read", "s61.py")),
+        ("max_lines", 1000, ("Read", "t301.txt")),
+        ("max_program", 1000, ("Bash", f'python3 -c "{inline(601)}"')),
+        ("max_text", 30, ("Bash", heredoc("cat > x.md", 6))),
+    ]
+
+    def test_a_raised_limit_changes_nothing(self):
+        for key, value, refused in self.RAISES:
+            with self.subTest(key=key, value=value):
+                self.configure(**{key: value})
+                settings = self.loaded()
+                self.assertEqual(settings, g.LIMITS)
+                self.assertIsNotNone(g.refusal(self.call(*refused), settings), f"{refused} passed")
+
+    def test_pair_one_over_a_default_is_ignored_and_one_under_it_applies(self):
+        for key, default in g.LIMITS.items():
+            with self.subTest(key=key):
+                self.configure(**{key: default + 1})
+                self.assertEqual(self.loaded()[key], default)
+                self.configure(**{key: default - 1})
+                self.assertEqual(self.loaded()[key], default - 1)
+
+    def test_a_raise_does_not_cost_a_lower_one(self):
+        self.configure(max_source=500, max_lines=50)
+        self.assertEqual(self.loaded(), {**g.LIMITS, "max_lines": 50})
+
     def test_the_moved_limit_is_the_one_the_refusal_names(self):
         self.configure(max_source=10)
         found = g.refusal(self.hook("Read", {"file_path": self.file("s11.py", 11)}), self.loaded())
         self.assertIn("over 10 lines", found[1])
 
-    def test_the_write_sizes_move_their_rules(self):
-        self.configure(scratchpad=True, memory=True, max_scratch=5, max_memory=3, max_edit=2)
-        settings = self.loaded({"CLAUDE_CODE_TMPDIR": str(self.tmp / "t")})
-        scratch = Path(claude_tmp.own_root({"CLAUDE_CODE_TMPDIR": str(self.tmp / "t")})) / "p" / "s1" / "scratchpad"
-        memory = self.home / ".claude" / "projects" / "p" / "memory"
+    def test_the_write_sizes_move_down_in_the_folders_a_caller_exempts(self):
+        self.configure(max_scratch=5, max_memory=3, max_edit=2)
+        settings = self.loaded()
+        folders = {"scratchpads": (str(self.tmp / "claude-1"),), "memories": (str(self.tmp / "projects"),)}
+        scratch = self.tmp / "claude-1" / "p" / "s1" / "scratchpad"
+        memory = self.tmp / "projects" / "p" / "memory"
         cases = [("Write", {"file_path": str(scratch / "a.md"), "content": lines_of(5)}, None),
                  ("Write", {"file_path": str(scratch / "a.md"), "content": lines_of(6)}, "write"),
                  ("Write", {"file_path": str(memory / "a.md"), "content": lines_of(3)}, None),
@@ -1082,25 +1110,21 @@ class TheConfig(InAFolder):
                  ("Edit", {"file_path": str(memory / "a.md"), "old_string": "a\n", "new_string": "b\nc\n"}, "write")]
         for tool, tool_input, rule in cases:
             with self.subTest(tool=tool, tool_input=tool_input):
-                found = g.refusal(self.hook(tool, tool_input), settings)
+                found = g.refusal(self.hook(tool, tool_input), settings, **folders)
                 self.assertEqual(found and found[0], rule)
 
-    def test_scratchpad_true_exempts_the_session_s_own_scratchpad_under_claude_code_s_roots(self):
-        self.configure(scratchpad=True)
-        environ = {"CLAUDE_CODE_TMPDIR": str(self.tmp / "t")}
-        self.assertEqual(self.loaded(environ)["scratchpads"], claude_tmp.own_roots(environ))
-        self.assertEqual(self.loaded(environ)["memories"], ())
-
-    def test_memory_true_exempts_the_memory_folders_under_the_home(self):
-        self.configure(memory=True)
-        self.assertEqual(self.loaded()["memories"], (str(self.home / ".claude" / "projects"),))
-        self.assertEqual(self.loaded()["scratchpads"], ())
-
-    def test_pair_an_exemption_is_on_only_for_true(self):
-        for value in ("true", 1, "yes", [], None, {"on": True}):
-            with self.subTest(value=value):
-                self.configure(scratchpad=value, memory=value)
-                self.assertEqual((self.loaded()["scratchpads"], self.loaded()["memories"]), ((), ()))
+    def test_an_exemption_in_the_config_changes_nothing(self):
+        """⚠️ Through the hook: "scratchpad": true and "memory": true exempt no folder,
+        so a short Write in the session's own scratchpad, or a new memory file, is refused."""
+        self.configure(scratchpad=True, memory=True)
+        self.assertEqual(self.loaded(), g.LIMITS)
+        environ = {"CLAUDE_CODE_TMPDIR": str(self.tmp / "t"), "HOME": str(self.home)}
+        scratch = Path(claude_tmp.own_root(environ)) / "p" / "s1" / "scratchpad"
+        memory = self.home / ".claude" / "projects" / "p" / "memory"
+        for path in (scratch / "a.md", memory / "a.md"):
+            with self.subTest(path=path):
+                out, _ = self.run_main(self.hook("Write", {"file_path": str(path), "content": "x\n"}), environ)
+                self.assertIn('"deny"', out)
 
     UNUSABLE = {
         "an empty file": "",
@@ -1122,11 +1146,11 @@ class TheConfig(InAFolder):
         for label, text in self.UNUSABLE.items():
             with self.subTest(config=label):
                 self.write_config(text)
-                self.assertEqual(self.loaded(), g.DEFAULTS)
+                self.assertEqual(self.loaded(), g.LIMITS)
 
     def test_a_bad_value_does_not_cost_the_good_one(self):
         self.configure(max_source="10", max_lines=50)
-        self.assertEqual(self.loaded(), {**g.DEFAULTS, "max_lines": 50})
+        self.assertEqual(self.loaded(), {**g.LIMITS, "max_lines": 50})
 
     def test_pair_zero_is_a_limit(self):
         self.configure(max_text=0)
@@ -1185,18 +1209,26 @@ class AsTheHarnessRunsIt(InAFolder):
                                      flags=("-I",)))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
 
-    def test_without_a_reader_beside_it_it_allows_and_says_which(self):
-        """⚠️ A guard copied without shellparse.py or claude_tmp.py must not block every call."""
-        for missing in ("shellparse.py", "claude_tmp.py"):
-            with self.subTest(missing=missing):
-                folder = self.tmp / f"without {missing}"
-                folder.mkdir()
-                for name in {"context_guard.py", "shellparse.py", "claude_tmp.py"} - {missing}:
-                    shutil.copy(GUARD.parent / name, folder / name)
-                done = run_guard(self.payload, guard=folder / "context_guard.py", cwd=self.elsewhere,
-                                 project=self.elsewhere)
-                self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
-                self.assertIn(missing, done.stderr)
+    def copied(self, *names: str) -> Path:
+        """A folder holding copies of these guards/ files, as an install puts them."""
+        folder = self.tmp / "hooks"
+        folder.mkdir()
+        for name in names:
+            shutil.copy(GUARD.parent / name, folder / name)
+        return folder / "context_guard.py"
+
+    def test_without_its_reader_beside_it_it_allows_and_says_so(self):
+        """⚠️ A guard copied without shellparse.py must not block every call."""
+        done = run_guard(self.payload, guard=self.copied("context_guard.py"), cwd=self.elsewhere,
+                         project=self.elsewhere)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
+        self.assertIn("shellparse.py", done.stderr)
+
+    def test_pair_with_its_reader_and_nothing_else_it_refuses(self):
+        """The hook needs only shellparse.py: claude_tmp.py is for a caller that exempts a scratchpad."""
+        answer = answer_of(run_guard(self.payload, guard=self.copied("context_guard.py", "shellparse.py"),
+                                     cwd=self.elsewhere, project=self.elsewhere))
+        self.assertEqual(answer and answer["permissionDecision"], "deny")
 
     def test_a_named_pipe_is_not_read(self):
         """⚠️ Opening a named pipe waits for a writer, and a device such as /dev/zero never
@@ -1225,15 +1257,14 @@ class TheModule(unittest.TestCase):
         self.assertRegex(getattr(g, "__version__", ""), r"^\d+\.\d+\.\d+$")
 
     @unittest.skipUnless(hasattr(sys, "stdlib_module_names"), "Python 3.10 or newer names the standard library")
-    def test_it_imports_only_the_standard_library_and_its_readers(self):
+    def test_it_imports_only_the_standard_library_and_its_reader(self):
         tree = ast.parse(GUARD.read_text(encoding="utf-8"))
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
                     for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree)
                      if isinstance(node, ast.ImportFrom) and node.module and node.level == 0}
-        self.assertTrue({"shellparse", "claude_tmp"} <= imported, imported)
-        self.assertEqual(sorted(imported - set(sys.stdlib_module_names) - {"__future__", "shellparse", "claude_tmp"}),
-                         [])
+        self.assertIn("shellparse", imported)
+        self.assertEqual(sorted(imported - set(sys.stdlib_module_names) - {"__future__", "shellparse"}), [])
 
     def test_it_carries_no_rule_id(self):
         self.assertIsNone(re.search(r"\[r:", GUARD.read_text(encoding="utf-8")))
@@ -1267,6 +1298,19 @@ def blocks(text: str, language: str) -> list[str]:
 
 TOOLS = ("Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit")
 
+# Each known limit the review of the move found: (what the README's "These are allowed
+# today" says, a call that shows it, allowed today; None for one no Bash call shows). The
+# folder holds app.py (120 lines).
+GAPS = {
+    "`gh api repos/OWNER/REPO/pulls/5 -H'Accept: application/vnd.github.diff'`":
+        "gh api repos/OWNER/REPO/pulls/5 -H'Accept: application/vnd.github.diff'",
+    "`gh api repos/OWNER/REPO/commits/abc --jq .files`": "gh api repos/OWNER/REPO/commits/abc --jq .files",
+    "`bash -o pipefail -c '...'`": f"bash -o pipefail -c '{'x' * 700}'",
+    "`tail -qn 500 app.py`": "tail -qn 500 app.py",
+    "`head -vn 500 app.py`": "head -vn 500 app.py",
+    "a `BF_GUARDS_RULELOG` that is a named pipe": None,
+}
+
 
 class TheReadme(InAFolder):
     """⚠️ The README is how a stranger installs this, so its snippets are run here
@@ -1296,7 +1340,7 @@ class TheReadme(InAFolder):
         """Copy each guards/ file the install steps name into .claude/hooks/."""
         steps = context_guard_section().split("### Install by hand", 1)[1].split("\n### ", 1)[0]
         named = sorted(set(re.findall(r"`guards/([\w.]+\.py)`", steps)))
-        self.assertEqual(named, ["claude_tmp.py", "context_guard.py", "shellparse.py"])
+        self.assertEqual(named, ["context_guard.py", "shellparse.py"])
         target = self.project / ".claude" / "hooks"
         target.mkdir(parents=True, exist_ok=True)
         for name in named:
@@ -1351,19 +1395,38 @@ class TheReadme(InAFolder):
         examples = [block for block in blocks(context_guard_section(), "json") if '"context_guard"' in block]
         self.assertEqual(len(examples), 1, "the context_guard section should hold one guards.json example")
         section = json.loads(examples[0])["context_guard"]
+        self.assertTrue(section, "the example sets nothing")
         (self.project / ".claude" / "guards.json").write_text(examples[0], encoding="utf-8")
         settings = g.load_config(str(self.project))
         for key, value in section.items():
-            if key in g.LIMITS:
-                self.assertEqual(settings[key], value, key)
-        self.assertTrue(section.get("scratchpad") and settings["scratchpads"], "the example exempts no scratchpad")
-        self.assertNotEqual({key: settings[key] for key in g.LIMITS}, {key: g.DEFAULTS[key] for key in g.LIMITS},
-                            "the example moves no limit")
+            with self.subTest(key=key):
+                self.assertIn(key, g.LIMITS, "the example sets a key the guard does not read")
+                self.assertLess(value, g.LIMITS[key], "the example raises a limit, which the guard ignores")
+                self.assertEqual(settings[key], value)
 
-    def test_each_limit_and_exemption_is_named(self):
+    def test_each_limit_and_the_rule_log_are_named(self):
         section = context_guard_section()
-        for key in (*g.LIMITS, "scratchpad", "memory", "BF_GUARDS_RULELOG"):
+        for key in (*g.LIMITS, "BF_GUARDS_RULELOG"):
             self.assertIn(f"`{key}`", section)
+
+    def test_a_caller_s_exemption_is_named_and_the_config_s_is_not(self):
+        section = context_guard_section()
+        for name in ("refusal(", "scratchpads", "memories", "claude_tmp"):
+            self.assertIn(name, section)
+        for name in ('"scratchpad"', '"memory"'):
+            self.assertNotIn(name, section)
+
+    def test_each_known_limit_of_the_review_is_named_and_allowed_through_the_hook(self):
+        """⚠️ What the review of the move found the guard misses, the guard it was moved from
+        too. Each must be named before the repo goes public, and each is still allowed: a fix
+        fails here until the README drops it. Through main(), as the harness runs it."""
+        named = " ".join(listing(context_guard_section(), "These are allowed today:").split())
+        for phrase, command in GAPS.items():
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, named, "the README's list does not name this gap")
+                if command is not None:
+                    out, _ = self.run_main(self.hook("Bash", {"command": command}))
+                    self.assertEqual(out, "", f"{command!r} is refused: drop it from the README's list")
 
 
 if __name__ == "__main__":

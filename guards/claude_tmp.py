@@ -1,8 +1,9 @@
 """Where Claude Code keeps a session's temp folders.
 
-Not a hook: context_guard imports it to tell a session's own scratchpad.
-Stdlib only. Copy it into the same folder as the guard that imports it
-(README.md).
+Not a hook: a hook of your own that calls context_guard's refusal() uses it
+to name the session's scratchpad roots, the folders that call exempts from
+the write rule: `refusal(hook, settings, scratchpads=own_roots())`. Stdlib
+only. Copy it beside the hook that imports it (README.md).
 
 Claude Code makes `claude-<uid>` in `$CLAUDE_CODE_TMPDIR`, else `$TMPDIR`,
 else `/tmp` (own_root()), with each session's `<project folder>/<session

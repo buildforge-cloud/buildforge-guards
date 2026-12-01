@@ -355,6 +355,11 @@ class TheModule(unittest.TestCase):
     def test_it_says_nothing_of_a_rule_log(self):
         self.assertIsNone(re.search(r"\[r:|rulelog", GUARD.read_text(encoding="utf-8")))
 
+    def test_its_git_verb_is_the_reader_s_for_a_wrapper_that_calls_it(self):
+        """A wrapper reads git's verb through this module: it stays, with the reader's one table."""
+        self.assertEqual(push_guard.git_verb(["--namespace", "x", "-C", "d", "push", "origin"]), ["push", "origin"])
+        self.assertNotIn("GIT_TAKES", vars(push_guard), "the table of git's options lives in shellparse.py only")
+
 
 # Each gap the review of the move into the pack found: (what the README's
 # "These are allowed today" says, a call that shows it). Each call pushes to

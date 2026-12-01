@@ -3,10 +3,8 @@
 a long program typed into the chat, file text written in the chat.
 
 A Claude Code `PreToolUse` hook on Bash, Read, Write, Edit, MultiEdit and
-NotebookEdit. Stdlib only, with its two readers beside it: `shellparse.py`
-(a Bash call as the commands it runs) and `claude_tmp.py` (where the
-session's scratchpad is). Copy the three files, wire this one, done
-(README.md).
+NotebookEdit. Stdlib only, with the shell reader `shellparse.py` beside it:
+copy both files, wire this one, done (README.md).
 
 ## Why
 
@@ -41,9 +39,9 @@ works.
   a shell loop or a heredoc fed to an interpreter by the whole call's.
 - `write`: file text in the chat. A heredoc body of over `max_text` lines
   written to a file through cat or tee; and every Write, Edit, MultiEdit and
-  NotebookEdit, but in a folder the config exempts: the session's own
-  scratchpad (a Write up to `max_scratch` lines, an Edit up to `max_edit`
-  lines of old and new text) and a memory folder (a new file up to
+  NotebookEdit, but in a folder the caller of refusal() exempts: the
+  session's own scratchpad (a Write up to `max_scratch` lines, an Edit up to
+  `max_edit` lines of old and new text) and a memory folder (a new file up to
   `max_memory` lines, an Edit up to `max_edit`), each at most MAX_BYTES.
 - `output`: `gh api` with `-o` or `--output`, which gh does not have: the call
   fails and prints its help.
@@ -56,9 +54,14 @@ the same call gets its refusal. A subagent's call (it carries `agent_id`)
 passes, since a refusal hands the work to one; the two output rules refuse it
 too, as their calls only fail or flood.
 
-The limits come from the `context_guard` section of `.claude/guards.json`
-(LIMITS has the defaults); `"scratchpad": true` and `"memory": true` turn on
-the two exempt folders. With none set, no folder is exempt.
+⚠️ **The config can only tighten it.** The `context_guard` section of
+`.claude/guards.json` can lower a limit (LIMITS has the defaults); a raise is
+ignored, as a value it cannot use is, so one file write, the agent's own too,
+cannot loosen the guard. No folder is exempt from the `write` rule but those
+the caller of refusal() passes in code, as `scratchpads` (each holds
+`<project>/<session id>/scratchpad/`; claude_tmp.own_roots() gives Claude
+Code's own) and `memories` (each holds `<project>/memory/`). The hook run on
+its own passes none.
 
 ## What it does not catch
 
@@ -72,8 +75,8 @@ not read. README.md lists each one.
 
 ⚠️ **It never refuses because of its own trouble.** A payload it cannot read
 allows the call. A config it cannot use keeps the default limits. A missing
-reader beside it, or an exception of its own, allows the call and says why on
-stderr.
+shellparse.py beside it, or an exception of its own, allows the call and says
+why on stderr.
 
 ⚠️ **It never hangs on a file.** It counts the lines of a regular file only,
 in pieces of CHUNK bytes: a named pipe (whose open waits for a writer) or a
@@ -99,33 +102,26 @@ __version__ = "0.4.0"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
-    sys.path.insert(0, HERE)  # its readers beside this file, under `python3 -I` too
+    sys.path.insert(0, HERE)  # its reader beside this file, under `python3 -I` too
 try:
     import shellparse
 except ImportError:  # copied without its reader: main() allows each call and says why
     shellparse = None
-try:
-    import claude_tmp
-except ImportError:  # the same
-    claude_tmp = None
 
 # Where a project tunes this guard, relative to its root, and its section there.
 CONFIG = Path(".claude") / "guards.json"
 SECTION = "context_guard"
 RULELOG = "BF_GUARDS_RULELOG"  # a file each refusal appends a row to; unset: none
+# The settings each rule reads, at their defaults. The config can only lower one.
 LIMITS = {
     "max_lines": 300,  # lines of a file read whole (Read with no limit, cat)
     "max_source": 60,  # lines of a source file one read shows
     "max_program": 600,  # characters of the programs typed into one Bash call
     "max_text": 5,  # lines of a heredoc body written to a file through Bash
-    "max_scratch": 60,  # lines of a Write in the session's scratchpad
-    "max_memory": 20,  # lines of a new file in a memory folder
+    "max_scratch": 60,  # lines of a Write in an exempt scratchpad
+    "max_memory": 20,  # lines of a new file in an exempt memory folder
     "max_edit": 20,  # lines of an Edit's old and new text together, in either
 }
-# The settings each rule reads: the limits, and the roots of the folders the write rule
-# exempts (each holds <project>/<session id>/scratchpad/, or <project>/memory/): none.
-DEFAULTS = {**LIMITS, "scratchpads": (), "memories": ()}
-MEMORY = os.path.join(".claude", "projects")  # under the home: each <project>/memory/ of Claude Code
 MAX_CONTEXT = 20  # grep -A/-B/-C lines on a source file
 MAX_BYTES = 8000  # bytes of a write it lets pass: one long line is bloat too
 UNKNOWN = 10 ** 9  # the lines of a file whose length is not known here (gh api's raw contents)
@@ -155,7 +151,6 @@ INLINE = {"python": ("-c",), "node": ("-e", "--eval"), "perl": ("-e",), "ruby": 
           "sh": ("-c",)}  # an interpreter's options whose value is a script
 AWK_VALUE = ("-F", "-v")  # awk's options that take the next word
 LOOPS = {"for", "while", "until"}
-GIT_VALUE = ("-C", "-c", "--git-dir", "--work-tree")  # git's own options that take the next word
 
 # Each refusal's text, filled in from the settings where it names a limit.
 DIFF_WHY = ("a whole PR diff fills your context. Delegate: a subagent reads the diff and returns the verdict; "
@@ -178,17 +173,19 @@ GIT_OUTPUT_WHY = ("git show --output leaves the file empty and prints the whole 
 
 
 def load_config(project: str) -> dict:
-    """DEFAULTS, with what the `context_guard` section of `<project>/.claude/guards.json` sets:
-    each limit in LIMITS, and the exempt folders (`"scratchpad": true`: the session's own
-    scratchpad under Claude Code's temp roots; `"memory": true`: each memory folder under
-    ~/.claude/projects).
+    """LIMITS, with each one the `context_guard` section of `<project>/.claude/guards.json`
+    lowers.
+
+    ⚠️ **The config can only tighten the guard.** A limit above its default is ignored, as a
+    value this cannot use is, and nothing else in the section is read: no exempt folder comes
+    from it. One file write, the agent's own too, must not loosen the guard.
 
     ⚠️ **A config this cannot use is ignored, never fatal**: no file, not JSON, not an object,
-    or a section that is not one leave every default; a limit that is not a whole number of
-    0 or more leaves that one. A typo in an optional file must not switch the guard off, and
-    must never make it block work by itself. Bytes, so JSON's UTF-16 and UTF-32 are read too.
+    or a section that is not one leave every default; a limit that is not a whole number from 0
+    to its default leaves that one. A typo in an optional file must not switch the guard off,
+    and must never make it block work by itself. Bytes, so JSON's UTF-16 and UTF-32 are read too.
     """
-    settings = dict(DEFAULTS)
+    settings = dict(LIMITS)
     try:
         data = json.loads((Path(project) / CONFIG).read_bytes())
         section = data.get(SECTION) if isinstance(data, dict) else None
@@ -196,14 +193,10 @@ def load_config(project: str) -> dict:
         section = None
     if not isinstance(section, dict):
         return settings
-    for key in LIMITS:
+    for key, default in LIMITS.items():
         value = section.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= default:
             settings[key] = value
-    if section.get("scratchpad") is True:
-        settings["scratchpads"] = claude_tmp.own_roots()
-    if section.get("memory") is True:
-        settings["memories"] = (os.path.join(os.path.expanduser("~"), MEMORY),)
     return settings
 
 
@@ -500,16 +493,13 @@ def output_flag(words: list[str]) -> bool:
 
 
 def git_output(words: list[str]) -> bool:
-    """True when words run git show or git cat-file, past git's own options, with an output
-    flag before any --; a word after a -- is a path."""
+    """True when words run git show or git cat-file, past git's own options (shellparse's one
+    table, push_guard's too), with an output flag before any --; a word after a -- is a path."""
     if not words or os.path.basename(words[0]) != "git":
         return False
-    at = 1
-    while at < len(words) and words[at].startswith("-"):
-        at += 2 if words[at] in GIT_VALUE else 1
-    args = words[at + 1:]
-    return words[at:at + 1] in (["show"], ["cat-file"]) and output_flag(
-        args[:args.index("--")] if "--" in args else args)
+    verb = shellparse.git_verb(words[1:])
+    args = verb[1:]
+    return verb[:1] in (["show"], ["cat-file"]) and output_flag(args[:args.index("--")] if "--" in args else args)
 
 
 def output_why(command: str) -> tuple[str, str] | None:
@@ -609,7 +599,7 @@ def writes_file(words: list[str], outputs: list[str]) -> bool:
     return name == "cat" and bool(outputs)
 
 
-def text_why(command: str, settings: dict) -> tuple[str, str] | None:
+def text_why(command: str, settings: dict, folders: dict) -> tuple[str, str] | None:
     """`write` when the Bash call writes a heredoc body of over max_text lines to a file
     through cat or tee, the one it feeds or one down its pipe (cat <<EOF | tee x.md)."""
     bodies = []
@@ -620,7 +610,7 @@ def text_why(command: str, settings: dict) -> tuple[str, str] | None:
             for words, _, outputs, piped, heredoc in shellparse.split(line):
                 fed = fed or heredoc
                 if size > settings["max_text"] and fed and writes_file(words, outputs):
-                    return "write", write_why(settings)
+                    return "write", write_why(settings, folders)
                 fed = fed and piped
     except ValueError:
         return None
@@ -647,13 +637,13 @@ def read_why(tool_input: dict, settings: dict) -> tuple[str, str] | None:
     return None
 
 
-def write_why(settings: dict) -> str:
-    """WRITE_WHY, naming what passes with these settings."""
+def write_why(settings: dict, folders: dict) -> str:
+    """WRITE_WHY, naming what passes with these settings and exempt folders."""
     passes = [f"a heredoc of up to {settings['max_text']} lines into a file"]
-    if settings["scratchpads"]:
+    if folders["scratchpads"]:
         passes.append(f"a Write of up to {settings['max_scratch']} lines, or an Edit of up to {settings['max_edit']} "
                       "(old and new), in your scratchpad")
-    if settings["memories"]:
+    if folders["memories"]:
         passes.append(f"a new memory file of up to {settings['max_memory']} lines, or an Edit of up to "
                       f"{settings['max_edit']}, in a memory folder")
     return WRITE_WHY.format(passes="; ".join(passes))
@@ -676,27 +666,27 @@ def parts_under(path: str, root: str) -> list[str] | None:
     return None if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel.split(os.sep)
 
 
-def place(path: str, session: str, settings: dict) -> str | None:
+def place(path: str, session: str, folders: dict) -> str | None:
     """"scratchpad" for a file in the session's own <project>/<session>/scratchpad/ under
-    one of the settings' scratchpads (in a sub-folder too), "memory" for one in a
-    <project>/memory/ folder under one of its memories; else None."""
-    for root in settings["scratchpads"]:
+    one of the exempt scratchpads (in a sub-folder too), "memory" for one in a
+    <project>/memory/ folder under one of the exempt memories; else None."""
+    for root in folders["scratchpads"]:
         parts = parts_under(path, root)
         if parts is not None and len(parts) >= 4 and parts[1] == session and parts[2] == "scratchpad":
             return "scratchpad"
-    for root in settings["memories"]:
+    for root in folders["memories"]:
         parts = parts_under(path, root)
         if parts is not None and len(parts) == 3 and parts[1] == "memory":
             return "memory"
     return None
 
 
-def small_write(tool: str, tool_input: dict, session: str, settings: dict) -> bool:
-    """True for a write that may pass: in the session's scratchpad a Write of up to
-    max_scratch lines; in a memory folder a Write of a new file of up to max_memory lines;
-    in either an Edit of up to max_edit lines of old and new text. Each at most MAX_BYTES."""
+def small_write(tool: str, tool_input: dict, session: str, settings: dict, folders: dict) -> bool:
+    """True for a write that may pass: in the session's exempt scratchpad a Write of up to
+    max_scratch lines; in an exempt memory folder a Write of a new file of up to max_memory
+    lines; in either an Edit of up to max_edit lines of old and new text. Each at most MAX_BYTES."""
     path = tool_input.get("file_path")
-    where = place(path, session, settings) if isinstance(path, str) and path else None
+    where = place(path, session, folders) if isinstance(path, str) and path else None
     if where is None:
         return False
     if tool == "Edit":
@@ -711,9 +701,15 @@ def small_write(tool: str, tool_input: dict, session: str, settings: dict) -> bo
 # ---- the hook
 
 
-def refusal(hook: dict, settings: dict | None = None) -> tuple[str, str] | None:
-    """(rule, why) the call is refused under; None when it passes. settings: DEFAULTS by default."""
-    settings = DEFAULTS if settings is None else settings
+def refusal(hook: dict, settings: dict | None = None, scratchpads=(), memories=()) -> tuple[str, str] | None:
+    """(rule, why) the call is refused under; None when it passes. settings: LIMITS by default.
+
+    scratchpads and memories are the folders the caller exempts from the `write` rule, in
+    code: roots that each hold <project>/<session id>/scratchpad/ (claude_tmp.own_roots() gives
+    Claude Code's own), and roots that each hold <project>/memory/. None by default, and never
+    from the config: a file write must not loosen the guard."""
+    settings = LIMITS if settings is None else settings
+    folders = {"scratchpads": tuple(scratchpads), "memories": tuple(memories)}
     tool, tool_input = hook.get("tool_name"), hook.get("tool_input")
     if not isinstance(tool_input, dict):
         return None
@@ -727,13 +723,14 @@ def refusal(hook: dict, settings: dict | None = None) -> tuple[str, str] | None:
     if tool == "Bash":
         cwd = hook.get("cwd")
         cwd = cwd if isinstance(cwd, str) and cwd else os.getcwd()
-        return bash_why(command, cwd, settings) or program_why(command, settings) or text_why(command, settings)
+        return (bash_why(command, cwd, settings) or program_why(command, settings)
+                or text_why(command, settings, folders))
     if tool == "Read":
         return read_why(tool_input, settings)
     if tool in EDITS:
-        if small_write(tool, tool_input, str(hook.get("session_id") or ""), settings):
+        if small_write(tool, tool_input, str(hook.get("session_id") or ""), settings, folders):
             return None
-        return "write", write_why(settings)
+        return "write", write_why(settings, folders)
     return None
 
 
@@ -759,10 +756,8 @@ def main(stdin=None, stdout=None, stderr=None, now=None) -> int:
             return 0
     except Exception:  # noqa: BLE001 -- no tool call to read: nothing to guard
         return 0
-    missing = [name for name, module in (("shellparse.py", shellparse), ("claude_tmp.py", claude_tmp))
-               if module is None]
-    if missing:
-        stderr.write(f"context guard: allowed, no {' or '.join(missing)} beside {HERE} to read the call with\n")
+    if shellparse is None:
+        stderr.write(f"context guard: allowed, no shellparse.py beside {HERE} to read the call with\n")
         return 0
     try:
         found = refusal(hook, load_config(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()))

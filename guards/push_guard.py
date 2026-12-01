@@ -69,7 +69,7 @@ import re
 import sys
 from pathlib import Path
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"  # needs shellparse 0.4.0, which holds git_verb()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -83,7 +83,6 @@ except ImportError:  # copied without its reader: main() allows each call and sa
 CONFIG = Path(".claude") / "guards.json"
 DEFAULT_BRANCHES = frozenset({"main", "master"})
 
-GIT_TAKES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}  # before its verb
 PUSH_TAKES = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}  # take the next word
 UNNAMED = {"HEAD", "@"}  # the current branch, which the guard does not read
 MAYBE = re.compile(r"\bgit\b.*\bpush\b|\bgh\b.*(?:merge|\bapi\b)", re.I | re.S)  # neither: nothing to refuse
@@ -141,11 +140,10 @@ def load_config(project: str) -> frozenset[str]:
 
 
 def git_verb(words: list[str]) -> list[str]:
-    """The words from git's verb on, past its global options (-C <dir>, -c <k=v>, --no-pager)."""
-    at = 0
-    while at < len(words) and words[at].startswith("-"):
-        at += 2 if words[at] in GIT_TAKES else 1
-    return words[at:]
+    """The words from git's verb on, past its global options (-C <dir>, -c <k=v>, --no-pager):
+    shellparse.git_verb(), whose table every guard shares. Kept here for a wrapper that reads
+    git's verb through this module."""
+    return shellparse.git_verb(words)
 
 
 def push_why(words: list[str], protected: frozenset[str]) -> tuple[str, str] | None:
