@@ -83,6 +83,23 @@ REFUSED = {
     "graphql mergeBranch": GRAPHQL.format(name="mergeBranch"),
     "graphql createCommitOnBranch": GRAPHQL.format(name="createCommitOnBranch"),
     "graphql updateRefs": GRAPHQL.format(name="updateRefs"),
+    # Found by the self-review of the move into the pack:
+    "a bare colon, which pushes every branch with a match": "git push origin :",
+    "a forced bare colon": "git push origin +:",
+    "a ref the shell fills in from a command": 'git push -u origin "$(git branch --show-current)"',
+    "a ref the shell fills in from a variable": "git push origin $BRANCH",
+    "a ref a loop fills in": "for b in main; do git push origin $b; done",
+    "a ref in backticks": 'git push origin "`git branch --show-current`"',
+    "git's --attr-source before push": "git --attr-source x push origin main",
+    "a push behind nohup": "nohup git push origin main",
+    "a push continued over two lines": "git \\\npush origin main",
+    "a push after a heredoc whose end word is quoted": "cat <<\\EOF\nhello\nEOF\ngit push origin main",
+    "a push in a heredoc fed to sudo bash": "sudo bash <<EOF\ngit push origin main\nEOF",
+    "gh api with a full URL": "gh api -X PUT https://api.github.com/repos/o/r/pulls/5/merge",
+    "gh api with a server's full URL": "gh api -X PUT https://git.example.com/api/v3/repos/o/r/pulls/5/merge",
+    "gh api merge-upstream, which writes a fork's branch": "gh api -X POST repos/o/r/merge-upstream -f branch=main",
+    "graphql enqueuePullRequest, which merges through the queue": GRAPHQL.format(name="enqueuePullRequest"),
+    "graphql deleteRef": GRAPHQL.format(name="deleteRef"),
 }
 
 PASSES = {
@@ -105,6 +122,11 @@ PASSES = {
     "a bad quote, which bash refuses too": "git push origin 'main",
     "a commit message that names a push to main": "git commit -m 'git push origin main'",
     "a heredoc body that names one": "cat > notes.md <<'EOF'\ngit push origin main\nEOF",
+    # Found by the self-review of the move into the pack:
+    "--tags with no refspec, which pushes tags only": "git push origin --tags",
+    "--tags with no remote either": "git push --tags",
+    "a push of a branch of its own continued over two lines": "git push \\\n  origin issue-42",
+    "gh api GET of a merge by its full URL": "gh api https://api.github.com/repos/o/r/pulls/5/merge",
 }
 
 # Each refusal's rule, by the name a wrapper can log it under.
@@ -113,6 +135,8 @@ RULES = [
     ("git push", "unnamed"),
     ("git push origin HEAD", "current"),
     ("git push origin 'refs/heads/*'", "wildcard"),
+    ("git push origin :", "wildcard"),
+    ("git push origin $BRANCH", "unnamed"),
     ("gh pr merge 5 --squash", "merge"),
     ("gh api -X PUT repos/o/r/pulls/5/merge", "api"),
     (GRAPHQL.format(name="mergePullRequest"), "graphql"),

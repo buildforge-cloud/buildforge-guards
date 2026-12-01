@@ -190,21 +190,27 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It refuses:
   origin HEAD`, and `--all`, `--mirror` or `--branches`. It goes to the
   current branch, which the guard does not read, so it asks for the branch
   by name
-- a wildcard refspec (`refs/heads/*`), which pushes every branch it matches
+- a branch the shell fills in, such as `git push origin "$BRANCH"`: the
+  guard cannot read it before it runs
+- a wildcard refspec (`refs/heads/*`) and a bare `:`, which push every
+  branch they match
 - `gh pr merge`
 - `gh api` calls that merge or write a branch: any method but GET on
-  `repos/<owner>/<repo>/pulls/<n>/merge`, `merges`, `contents/<path>` or
-  `git/refs`, and a `gh api graphql` mutation such as `mergePullRequest` or
+  `repos/<owner>/<repo>/pulls/<n>/merge`, `merges`, `merge-upstream`,
+  `contents/<path>` or `git/refs` (also as a full URL), and a `gh api
+  graphql` mutation such as `mergePullRequest`, `enqueuePullRequest` or
   `createCommitOnBranch`
 - the same command after another one (`git add . && git push origin main`),
-  on a later line, or behind `VAR=x`, `sudo`, `env`, `timeout`, `nice`,
-  `command`, `exec`, `xargs` or `uv run`
+  on a later line, continued over lines with `\`, in a heredoc fed to a
+  shell, or behind `VAR=x`, `sudo`, `env`, `timeout`, `nice`, `nohup`,
+  `setsid`, `stdbuf`, `command`, `exec`, `xargs` or `uv run`
 
 It allows:
 
 - a push to a branch of its own: `git push -u origin issue-42`, `git push
   origin HEAD:issue-42`, `git push --force-with-lease origin issue-42`
-- a tag: `git push origin v1.2:refs/tags/v1.2`
+- a tag: `git push origin v1.2:refs/tags/v1.2`, and the tags alone: `git
+  push origin --tags`
 - `gh pr create`, `gh pr view 5`, and a `gh api` read such as `gh api
   repos/OWNER/REPO/pulls/5/merge`, which only asks whether it merged
 - text that only mentions a push: a commit message (`git commit -m 'git push
@@ -224,14 +230,20 @@ It does not catch everything. These are allowed today:
 - a push to a branch your server protects but the config does not list,
   such as `git push origin release`: list it in `.claude/guards.json`
 - a git or gh alias, such as `git pub` set up to push to main
-- a push or merge another program runs: a script file, `bash -c '...'`, a
-  Python subprocess, a `make` target
+- a push or merge another program runs: a script file, `bash -c '...'`,
+  `env -S '...'`, a Python subprocess, a `make` target
+- a push behind a program the list above does not name, such as `doas`,
+  `ionice` or `flock`
 - a push refspec in git's config (`remote.origin.push`), or a graphql query
   read from a file
 - commands you run yourself: it sees only the agent's Bash calls
 
-And it refuses one correct form: `git push` or `git push origin` from a
-branch of your own. Name the branch: `git push origin issue-42`.
+And it refuses two correct forms:
+
+- `git push` or `git push origin` from a branch of your own. Name the
+  branch: `git push origin issue-42`.
+- a branch the shell fills in that is not protected, such as `git push origin
+  "$(git branch --show-current)"` on a branch of your own. Name it.
 
 ### Install by hand
 

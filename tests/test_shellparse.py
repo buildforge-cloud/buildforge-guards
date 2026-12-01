@@ -88,6 +88,26 @@ class Plain(unittest.TestCase):
     def test_pair_a_heredoc_fed_to_a_shell_is_commands(self):
         self.assertIn(["git", "push", "origin", "main"], words_of("bash <<EOF\ngit push origin main\nEOF"))
 
+    def test_a_quoted_end_word_ends_at_the_word_unquoted(self):
+        """bash ends the body of <<\\EOF, <<'EOF', <<"EOF" and <<E'OF' at a line that is EOF."""
+        for opener in ("<<\\EOF", "<<'EOF'", '<<"EOF"', "<<E'OF'", '<<E"O"F'):
+            with self.subTest(opener=opener):
+                self.assertEqual(words_of(f"cat {opener}\nhello\nEOF\ngit push origin main"),
+                                 [["cat"], ["git", "push", "origin", "main"]])
+
+    def test_a_heredoc_fed_to_a_wrapped_shell_is_commands(self):
+        for line in ("sudo bash <<EOF", "timeout 60 sh <<EOF", "if bash <<EOF", "zsh <<EOF", "/bin/dash <<EOF",
+                     "ksh <<EOF"):
+            with self.subTest(line=line):
+                self.assertIn(["git", "push", "origin", "main"], words_of(f"{line}\ngit push origin main\nEOF"))
+
+    def test_a_backslash_newline_joins_the_lines(self):
+        self.assertEqual(words_of("git \\\npush origin main"), [["git", "push", "origin", "main"]])
+        self.assertEqual(words_of("git push \\\n  origin issue-42"), [["git", "push", "origin", "issue-42"]])
+
+    def test_pair_a_backslash_newline_in_single_quotes_is_kept(self):
+        self.assertEqual(words_of("echo 'a\\\nb'"), [["echo", "a\\\nb"]])
+
     def test_a_tab_indented_body_ends_at_its_word_for_dash(self):
         self.assertEqual(words_of("cat <<-EOF\n\tgit push origin main\n\tEOF\nls"), [["cat"], ["ls"]])
 
@@ -129,6 +149,11 @@ class Unwrapped(unittest.TestCase):
 
     def test_a_wrapper_by_its_full_path_is_skipped(self):
         self.assertEqual(unwrapped(["/usr/bin/env", "git", "push"]), ["git", "push"])
+
+    def test_nohup_setsid_and_stdbuf_are_skipped(self):
+        for words in (["nohup", "git", "push"], ["setsid", "git", "push"], ["stdbuf", "-o", "L", "git", "push"]):
+            with self.subTest(words=words):
+                self.assertEqual(unwrapped(words), ["git", "push"])
 
     def test_uv_run_is_skipped_with_its_options(self):
         self.assertEqual(unwrapped(["uv", "run", "--with", "x", "python", "a.py"]), ["python", "a.py"])

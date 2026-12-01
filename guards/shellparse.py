@@ -15,15 +15,20 @@ imports it (README.md).
 - Redirections as files, not words: what `<` reads, and what `>` writes
   unless it is a terminal or another fd (`2>`).
 - A comment is cut to its line end. A heredoc's body is text and is cut out,
-  unless the line feeds it to `bash` or `sh`, which run it as commands.
+  unless the line feeds it to a shell (`bash`, `sh`, `zsh`, `dash`, `ksh`,
+  behind a wrapper too: `sudo bash <<EOF`), which runs it as commands. The
+  body ends where bash ends it, also for a quoted end word (`<<\\EOF`,
+  `<<E'OF'`).
+- A backslash at a line's end joins the next line to it, as bash does.
 - The program behind `VAR=val` and the WRAPPERS, with their options, and
   behind the shell words a command may follow (`if`, `then`, `!`, `{`, `time`).
 
 ## What it does not read
 
-A string another program runs (`bash -c '...'`, `ssh host '...'`), a
-`$(...)` or a backtick, a script file, a shell function or alias. A guard
-that needs one of those reads it itself.
+A string another program runs (`bash -c '...'`, `env -S '...'`, `ssh host
+'...'`), a `$(...)` or a backtick, a script file, a shell function or alias,
+a wrapper WRAPPERS does not name (`doas`, `ionice`, `flock`). A guard that
+needs one of those reads it itself.
 
 A bad quote raises ValueError from split(): bash refuses such a call too, so
 a guard allows it.
@@ -43,10 +48,13 @@ TO_FILE = {">", ">>", ">|", "&>", "&>>"}  # stdout into a file, with no fd or fd
 TERMINALS = {"/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/fd/1", "/dev/fd/2", "/proc/self/fd/1",
              "/proc/self/fd/2"}  # no file: the output still reaches you
 PIPES = {"|", "|&"}
-SHELLS = {"bash", "sh"}  # a heredoc fed to one of these is commands
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}  # a heredoc fed to one of these is commands
 FD = re.compile(r"\d+(?=[<>])")  # the 2 of 2>: shlex splits it off, so it gets MARK first
 MARK = "\x00"  # a word that starts with it is the fd of the redirection after it
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)([^\s'\"<>|&;()]+)\1")
+# A heredoc's end word, quoted in any part (<<'EOF', <<\EOF, <<E'OF'): bash ends
+# the body at a line that is the word with its quotes and backslashes taken out.
+HEREDOC = re.compile(r"<<-?\s*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^\s'\"\\<>|&;()])+)")
+UNQUOTE = re.compile(r"\\(.)|['\"]")
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")  # a VAR=val word in front of a command
 # A wrapper that runs the command after it: (its options that take the next word, the
 # words it takes after its options, such as timeout's duration).
@@ -56,6 +64,9 @@ WRAPPERS = {
     "nice": (("-n", "--adjustment"), 0),
     "exec": (("-a",), 0),
     "command": ((), 0),
+    "nohup": ((), 0),
+    "setsid": ((), 0),
+    "stdbuf": (("-i", "--input", "-o", "--output", "-e", "--error"), 0),
     "sudo": (("-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from",
               "-D", "--chdir", "-r", "--role", "-t", "--type", "-T", "--command-timeout", "-U", "--other-user"), 0),
     "xargs": (("-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "--max-lines", "-n", "--max-args",
@@ -89,8 +100,10 @@ def skip_bodies(command, at, ends, sizes):
 
 
 def fed_to_shell(line):
-    """True when the line runs bash or sh, which reads its heredoc as commands."""
-    return any(os.path.basename(words[0]) in SHELLS for words, *_ in split(line))
+    """True when the line runs a shell, which reads its heredoc as commands; behind a
+    wrapper (sudo bash) or a shell word (if bash) too."""
+    runs_of = (unwrapped(after_keywords(words)) for words, *_ in split(line))
+    return any(run and os.path.basename(run[0]) in SHELLS for run in runs_of)
 
 
 def plain(command, bodies=None):
@@ -105,6 +118,9 @@ def plain(command, bodies=None):
         if quote is not None:
             take = 2 if char == "\\" and quote == '"' else 1
             quote = None if char == quote else quote
+        elif command.startswith("\\\n", at):  # a line continuation: bash drops both
+            at += 2
+            continue
         elif char == "\\":
             take = 2
         elif char in "'\"":
@@ -119,7 +135,7 @@ def plain(command, bodies=None):
         elif arith and command.startswith("))", at):
             arith, take = arith - 1, 2
         elif not arith and (heredoc := HEREDOC.match(command, at)):
-            ends.append(heredoc[2])
+            ends.append(UNQUOTE.sub(lambda found: found.group(1) or "", heredoc[1]))
             take = heredoc.end() - at
         elif char.isdigit() and prev in WORD_START and (fd := FD.match(command, at)):
             out.append(MARK)

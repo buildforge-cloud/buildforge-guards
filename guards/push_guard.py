@@ -20,19 +20,25 @@ request, and a person merges it.
   `x:refs/heads/main`, `x:heads/main`, `:main`, `--delete main`.
 - A push that names no branch (`git push`, `git push origin`, `git push
   origin HEAD`): it goes to the current branch, which the guard does not read.
-  So do `--all`, `--mirror` and `--branches`, which name none.
-- A wildcard refspec (`refs/heads/*`): it pushes every branch it matches.
+  So do `--all`, `--mirror` and `--branches`, which name none. `--tags` with
+  no refspec pushes tags only, and passes.
+- A ref the shell fills in (`$BRANCH`, `"$(git branch --show-current)"`, a
+  backtick): the guard cannot read it before it runs.
+- A wildcard refspec (`refs/heads/*`), and a bare `:`: each pushes every
+  branch it matches.
 - `gh pr merge` (`-R` may come before `merge`).
 - `gh api` with any method but GET (a field or `--input` and no method is a
   POST) to `repos/<owner>/<repo>/` `pulls/<n>/merge`, `merges`,
-  `contents/<path>` (with no branch it commits to the default one) or
-  `git/refs`; and `gh api graphql` naming `mergePullRequest`,
-  `enablePullRequestAutoMerge`, `mergeBranch`, `createCommitOnBranch` or
-  `updateRef(s)`.
+  `merge-upstream`, `contents/<path>` (with no branch it commits to the
+  default one) or `git/refs`, also as a full URL; and `gh api graphql`
+  naming `mergePullRequest`, `enablePullRequestAutoMerge`,
+  `enqueuePullRequest`, `mergeBranch`, `createCommitOnBranch`,
+  `updateRef(s)` or `deleteRef`.
 
 Each simple command of the call is read (shellparse.py): after `&&`, `;` or a
-new line, behind `VAR=x`, `timeout`, `sudo` and the other wrappers, and after
-`if`, `then`, `!` and the like. Text that only names a push, such as a commit
+new line, over a line continuation, in a heredoc fed to a shell, behind
+`VAR=x`, `timeout`, `sudo`, `nohup` and the other wrappers, and after `if`,
+`then`, `!` and the like. Text that only names a push, such as a commit
 message or a heredoc body, is not a push.
 
 The protected branches are `main` and `master`, and each one the
@@ -40,8 +46,9 @@ The protected branches are `main` and `master`, and each one the
 
 ## What it does not catch
 
-A push or merge a program runs (a script file, `bash -c '...'`, a Python
-subprocess), a git or gh alias, a push refspec in git's config, a graphql
+A push or merge a program runs (a script file, `bash -c '...'`, `env -S
+'...'`, a Python subprocess), a wrapper shellparse does not name (`doas`,
+`ionice`), a git or gh alias, a push refspec in git's config, a graphql
 query read from a file. It reads the agent's Bash calls only.
 
 ## What it will never do
@@ -73,14 +80,16 @@ except ImportError:  # copied without its reader: main() allows each call and sa
 CONFIG = Path(".claude") / "guards.json"
 DEFAULT_BRANCHES = frozenset({"main", "master"})
 
-GIT_TAKES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}  # git's, before its verb
+GIT_TAKES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}  # before its verb
 PUSH_TAKES = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}  # take the next word
 UNNAMED = {"HEAD", "@"}  # the current branch, which the guard does not read
 MAYBE = re.compile(r"\bgit\b.*\bpush\b|\bgh\b.*(?:merge|\bapi\b)", re.I | re.S)  # neither: nothing to refuse
 # REST routes that merge or write a branch: a contents PUT with no branch commits to the default one
-WRITE_API = re.compile(r"/?repos/[^/]+/[^/]+/(?:pulls/\d+/merge|merges|contents/.*|git/refs(?:/.*)?)/?")
-WRITE_GRAPHQL = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch|createCommitOnBranch"
-                           r"|updateRefs?)\b")
+WRITE_API = re.compile(r"/?repos/[^/]+/[^/]+/(?:pulls/\d+/merge|merges|merge-upstream|contents/.*"
+                       r"|git/refs(?:/.*)?)/?")
+URL_HOST = re.compile(r"^https?://[^/]+/(?:api/v3/)?")  # gh api takes a full URL too
+WRITE_GRAPHQL = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch"
+                           r"|createCommitOnBranch|updateRefs?|deleteRef)\b")
 # gh's options, for parsed(): -R before a verb, and gh api's that take a value
 REPO = {"-R", "--repo"}
 METHOD = {"-X", "--method"}
@@ -91,6 +100,7 @@ API_TAKES = METHOD | FIELDS | {"--input", "-H", "--header", "-q", "--jq", "-t", 
 # Each refusal's text. refusal() returns it with its rule's name, which a
 # wrapper can log it under.
 UNNAMED_WHY = "a `git push` that names no branch can push the default branch: name the branch"
+FILLED_WHY = "the shell fills in `{ref}`, so the branch cannot be read before it runs: name the branch"
 CURRENT_WHY = "`git push {remote} {ref}` pushes the current branch: name the branch"
 WILDCARD_WHY = "`{ref}` pushes every branch it matches, the default one too"
 DEFAULT_WHY = "a push to {branch}, a protected branch"
@@ -137,20 +147,25 @@ def git_verb(words: list[str]) -> list[str]:
 
 def push_why(words: list[str], protected: frozenset[str]) -> tuple[str, str] | None:
     """(rule, why) a `git push` with these words (after push) is refused; None when it passes."""
-    named, rest = [], iter(words)
+    named, flags, rest = [], set(), iter(words)
     for word in rest:
         if word in PUSH_TAKES:
             next(rest, None)
-        elif not word.startswith("-"):
+        elif word.startswith("-"):
+            flags.add(word)
+        else:
             named.append(word)
-    if len(named) < 2:
-        return "unnamed", UNNAMED_WHY
+    if len(named) < 2:  # but --tags with no refspec pushes tags only
+        return None if "--tags" in flags else ("unnamed", UNNAMED_WHY)
     for ref in named[1:]:
+        if "$" in ref or "`" in ref:
+            return "unnamed", FILLED_WHY.format(ref=ref)
         _, colon, destination = ref.lstrip("+").rpartition(":")
+        # an empty one: a bare `:` pushes every branch with a match, as a wildcard does
         branch = destination.removeprefix("refs/").removeprefix("heads/")
         if not colon and branch in UNNAMED:
             return "current", CURRENT_WHY.format(remote=named[0], ref=ref)
-        if "*" in branch:
+        if "*" in branch or not branch:
             return "wildcard", WILDCARD_WHY.format(ref=ref)
         if branch in protected:
             return "default", DEFAULT_WHY.format(branch=branch)
@@ -178,6 +193,7 @@ def api_why(words: list[str]) -> tuple[str, str] | None:
     """(rule, why) a `gh api` call with these words (after api) is refused; None when it passes."""
     pairs, others = parsed(words, API_TAKES)
     endpoint = next((word for word in others if not word.startswith("-")), "").partition("?")[0]
+    endpoint = URL_HOST.sub("", endpoint)
     method = [value.upper() for option, value in pairs if option in METHOD]
     posts = any(option in FIELDS or option == "--input" for option, _ in pairs)
     method = method[-1] if method else "POST" if posts else "GET"
