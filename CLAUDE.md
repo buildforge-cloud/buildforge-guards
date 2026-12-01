@@ -21,5 +21,9 @@ own tests. See README.md for what each guard does.
   The README's "It allows" and "These are allowed today" lists are tested too:
   each `docker` or `docker-compose` command they name must be allowed, so a
   rule change fails until the README says so.
+- **Strategy**: `strategy/STRATEGY.md`, six parts (Goal, Users, Now, Not
+  doing, Measure, Open questions), at most 80 lines, each part with a
+  `_Source:_` line. Read its Goal and Not doing before new work.
+- **Log**: `docs/ENGINEERING_LOG.md`, dated, newest entry at the bottom.
 - **No names of ours** in any file: no project, container, host, person or
   ticket number. The repo goes public after review.
