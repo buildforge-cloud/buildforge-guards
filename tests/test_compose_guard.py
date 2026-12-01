@@ -30,9 +30,7 @@ README = ROOT / "README.md"
 
 sys.path.insert(0, str(GUARD.parent))
 from compose_guard import verdict  # noqa: E402
-
-# Every subprocess here ends inside this many seconds, or the test fails.
-LIMIT = 30
+from support import LIMIT, answer_of, run_guard as run_hook  # noqa: E402
 
 DENIED = [
     "docker compose up -d",
@@ -409,29 +407,7 @@ class TheRule(unittest.TestCase):
 
 
 def run_guard(payload, *, cwd: Path, project: Path | None) -> subprocess.CompletedProcess:
-    """The guard as the harness runs it: a JSON payload on stdin.
-
-    `project` is what `$CLAUDE_PROJECT_DIR` names; None leaves it unset. The
-    caller's own `$CLAUDE_PROJECT_DIR` is never passed on, so a config in the
-    checkout running these tests cannot change their answers."""
-    env = {key: value for key, value in os.environ.items() if key != "CLAUDE_PROJECT_DIR"}
-    if project is not None:
-        env["CLAUDE_PROJECT_DIR"] = str(project)
-    text = payload if isinstance(payload, str) else json.dumps(payload)
-    return subprocess.run(
-        [sys.executable, str(GUARD)],
-        input=text, capture_output=True, text=True, cwd=cwd, env=env,
-        timeout=LIMIT, check=False,
-    )
-
-
-def answer_of(done: subprocess.CompletedProcess) -> dict | None:
-    """The hook's decision, or None when it printed nothing (allowed)."""
-    if done.returncode != 0:
-        raise AssertionError(f"the guard exited {done.returncode}: {done.stderr}")
-    if not done.stdout.strip():
-        return None
-    return json.loads(done.stdout)["hookSpecificOutput"]
+    return run_hook(payload, guard=GUARD, cwd=cwd, project=project)
 
 
 class InAProject(unittest.TestCase):
