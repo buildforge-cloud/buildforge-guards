@@ -252,6 +252,16 @@ PATCH = [
     *[(f"gh api repos/o/r/commits/abc {flag} '.files[].patch'", "patch") for flag in ("-q", "--jq", "-t", "--template")],
     *[(f"gh api repos/o/r/pulls/1/files {flag} '.[].filename'", None) for flag in ("-q", "--jq", "-t", "--template")],
     *[(f'gh api repos/o/r/pulls/1 {flag} "Accept: application/vnd.github.patch"', "patch") for flag in ("-H", "--header")],
+    # a filter whose last step picks or trims whole objects still prints each patch (self-review)
+    ("gh api repos/o/r/pulls/5/files --jq '.[] | select(.filename==\"a.py\")'", "patch"),
+    ("gh api repos/o/r/pulls/5/files | jq '.[] | select(.filename==\"a.py\")'", "patch"),
+    ("gh api repos/o/r/pulls/5/files | jq '.[] | del(.sha)'", "patch"),
+    ("gh api repos/o/r/pulls/5/files --jq 'map(select(.status==\"added\"))'", "patch"),
+    ("gh api repos/o/r/compare/a...b --jq '.files | .[]'", "patch"),
+    ("gh api repos/o/r/pulls/5/files --jq '.[] | select(.status==\"added\") | .filename'", None),
+    ("gh api repos/o/r/pulls/5/files --jq '[.[] | .filename]'", None),
+    ("gh api repos/o/r/pulls/5/files --jq 'map(.filename)'", None),
+    ("gh api repos/o/r/pulls/5/files --jq '.[] | \"\\(.filename) | x\"'", None),
 ]
 
 RAW = 'gh api repos/o/r/contents/x.py -H "Accept: application/vnd.github.raw"'
@@ -376,6 +386,25 @@ READS = [
     (f"{RAW} | tail -c +1", "raw"),
     (f"{RAW} | head -c 500000", "raw"),
     (f"{RAW} | head --bytes=500000", "raw"),
+    # long options with their value as the next word, and grep's -NUM (self-review)
+    ("head --lines 120 x.py", "source"),
+    ("tail --lines 120 x.py", "source"),
+    ("head --lines 60 x.py", None),
+    ("grep --context 30 def x.py", "source"),
+    ("grep --after-context 30 def x.py", "source"),
+    ("grep --before-context 21 def x.py", "source"),
+    ("grep -30 def x.py", "source"),
+    ("grep --context 20 def x.py", None),
+    ("grep --context 30 setup.py run.log", None),
+    ("grep -20 def x.py", None),
+    # a reader behind a wrapper, a shell word or its full path (self-review)
+    ("timeout 5 cat big.txt", "long"),
+    ("/bin/cat big.txt", "long"),
+    ("sudo sed -n 1,120p x.py", "source"),
+    ("nohup head -n 120 x.py", "source"),
+    ("if cat x.py; then echo; fi", "source"),
+    ("env grep -A 30 def x.py", "source"),
+    ("timeout 5 cat small.py", None),
     # the rest passes
     ("wc -l x.py", None),
     ("ls src", None),
@@ -468,6 +497,18 @@ PROGRAMS = [
     (sized("for x in a b\ndo\n  echo ", "\ndone", 601), "program"),
     (sized('echo "for x in a b; do echo ', '; done"', 601), None),
     ("grep -n while src/x.py", None),
+    # the script flag at the end of a group of flags, --eval=, and a shell word first (self-review)
+    (f"perl -ne \"{'x' * 601}\" run.log", "program"),
+    (f"perl -lane \"{'x' * 601}\" run.log", "program"),
+    (f"perl -ne \"{'x' * 600}\" run.log", None),
+    (f"bash -ec \"{'x' * 601}\"", "program"),
+    (f"sh -xc \"{'x' * 601}\"", "program"),
+    (f'python3 -uc "{inline(601)}"', "program"),
+    (f"node --eval=\"{'x' * 601}\"", "program"),
+    (f"node --eval=\"{'x' * 600}\"", None),
+    (f'if python3 -c "{inline(601)}"; then echo; fi', "program"),
+    ("bash -e run.sh", None),
+    ("python3 -u x.py", None),
 ]
 
 # (command, rule): a heredoc body of over 5 lines written to a file through cat or tee.
@@ -499,6 +540,7 @@ OUTPUT = [
     *[(f'gh api "repos/o/r/contents/README.md?ref=main" -H "Accept: application/vnd.github.raw" {flag}', "output")
       for flag in ("-o R.md", "-oR.md", "--output R.md", "--output=R.md")],
     ("cd /x && gh api repos/o/r/contents/a.md -o a.md", "output"),
+    ("if gh api repos/o/r/contents/a.md -o a.md; then echo; fi", "output"),
     ("timeout 30 gh api repos/o/r/contents/a.md --output=a.md", "output"),
     ("/usr/bin/gh api repos/o/r/contents/a.md -o a.md", "output"),
     ("gh api repos/o/r/contents/a.md -o a.md > log.txt", "output"),
@@ -569,11 +611,28 @@ class TheBashRules(InAFolder):
         self.check_table([(f"cd /tmp && cat {shlex.quote(str(self.tmp / 'big.py'))}", "source")])
 
     def test_counting_stops_after_one_line_past_the_limit(self):
-        """A huge file costs no more than a small one: no line past the limit's next is read."""
-        def lines():
-            yield from [b"x\n"] * 301
-            raise AssertionError("read past line 301")
-        self.assertTrue(g.too_long(lines(), 300))
+        """A huge file costs no more than a small one: nothing after the line past the limit is read."""
+        class OneChunk:
+            reads = 0
+
+            def read(self, size):
+                self.reads += 1
+                if self.reads > 1:
+                    raise AssertionError("read past line 301")
+                return b"x\n" * 301
+        self.assertEqual(g.count_lines(OneChunk(), 300), 301)
+
+    def test_a_last_line_with_no_newline_counts_and_an_empty_file_has_none(self):
+        self.assertEqual([g.count_lines(io.BytesIO(text)) for text in (b"", b"a", b"a\n", b"a\nb", b"a\n\n")],
+                         [0, 1, 1, 2, 2])
+
+    def test_one_long_line_is_read_in_bounded_pieces(self):
+        """⚠️ A file of one 5 GB line, read line by line, would be held in memory whole (self-review)."""
+        class Bounded(io.BytesIO):
+            def read(self, size=-1):
+                assert 0 < size <= 1 << 20, f"a read of {size} bytes"
+                return super().read(size)
+        self.assertEqual(g.count_lines(Bounded(b"x" * 3_000_000)), 1)
 
 
 class EachRefusal(InAFolder):
@@ -672,6 +731,12 @@ class TheReadRule(InAFolder):
     def test_a_short_read_of_a_long_source_passes(self):
         self.assertPasses("Read", {"file_path": str(self.tmp / "x.yml"), "offset": 14, "limit": 32})
         self.assertPasses("Read", {"file_path": str(self.tmp / "e60.py"), "limit": 100})
+
+    def test_pair_an_offset_counts_the_lines_left_after_it(self):
+        """A read near the end of a long source file shows only the lines left (self-review)."""
+        self.assertPasses("Read", {"file_path": str(self.tmp / "x.py"), "offset": 61, "limit": 100})
+        self.assertRefused("Read", {"file_path": str(self.tmp / "x.py"), "offset": 60, "limit": 100}, "source")
+        self.assertPasses("Read", {"file_path": str(self.tmp / "x.py"), "offset": 61})
 
     def test_markdown_and_a_log_pass(self):
         for name in ("notes.md", "run.log"):
@@ -1132,6 +1197,18 @@ class AsTheHarnessRunsIt(InAFolder):
                                  project=self.elsewhere)
                 self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
                 self.assertIn(missing, done.stderr)
+
+    def test_a_named_pipe_is_not_read(self):
+        """⚠️ Opening a named pipe waits for a writer, and a device such as /dev/zero never
+        ends: only a regular file is counted, so neither can hang the hook (self-review).
+        Through the hook process, so a regression fails at the time limit, not forever."""
+        for name in ("pipe.txt", "pipe.py"):
+            os.mkfifo(self.tmp / name)
+        for tool, tool_input in (("Bash", {"command": "cat pipe.txt"}), ("Bash", {"command": "sed -n 1,500p pipe.py"}),
+                                 ("Read", {"file_path": str(self.tmp / "pipe.py")})):
+            with self.subTest(tool=tool, tool_input=tool_input):
+                done = run_guard(self.hook(tool, tool_input), guard=GUARD, cwd=self.elsewhere, project=self.elsewhere)
+                self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
 
     def test_the_rule_log_end_to_end(self):
         log = self.tmp / "refusals.jsonl"

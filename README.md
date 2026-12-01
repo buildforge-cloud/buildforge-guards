@@ -455,6 +455,13 @@ And it refuses some calls that are fine:
   the program.
 - a `Write` or `Edit` of any size outside the exempt folders. That is on
   purpose: the session it is for hands file work to a subagent.
+- a `MultiEdit` or `NotebookEdit` in an exempt folder: there only `Write`
+  and `Edit` pass. Use `Edit`.
+- a byte count of a source file, such as `head -c 200 app.py`: `-c` and
+  `--bytes` are counted as the whole file.
+- a `Write` in your scratchpad when Claude Code keeps it under a folder only
+  `$TMP` or `$TEMP` names: the guard looks for it under
+  `$CLAUDE_CODE_TMPDIR`, `$TMPDIR` and `/tmp`.
 
 ### Install by hand
 

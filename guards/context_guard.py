@@ -30,9 +30,10 @@ works.
   whose length is not known here, unless it pipes into head, tail or sed that
   shows at most `max_source` lines.
 - `source`: a read that shows over `max_source` lines of a source file
-  (SOURCE): Read (its limit, or the whole file), cat, sed (`-n` with `12p`,
-  `1,40p`, `30,$p` addresses is counted), head, tail, awk; and grep with over
-  MAX_CONTEXT context lines on one.
+  (SOURCE): Read (what its offset and limit leave), cat, sed (`-n` with
+  `12p`, `1,40p`, `30,$p` addresses is counted), head, tail, awk; and grep
+  with over MAX_CONTEXT context lines on one. A reader is found behind a
+  wrapper, a shell word (`if`, `!`) or its full path too.
 - `long`: Read with no limit, or cat, of a file over `max_lines` lines.
 - `image`: Read of an image.
 - `program`: the programs typed into one Bash call, over `max_program`
@@ -74,6 +75,10 @@ allows the call. A config it cannot use keeps the default limits. A missing
 reader beside it, or an exception of its own, allows the call and says why on
 stderr.
 
+⚠️ **It never hangs on a file.** It counts the lines of a regular file only,
+in pieces of CHUNK bytes: a named pipe (whose open waits for a writer) or a
+device (/dev/zero never ends) is a file it cannot count, and passes.
+
 ## The rule log
 
 With `BF_GUARDS_RULELOG` set to a file path, each refusal appends one JSON
@@ -88,7 +93,6 @@ import json
 import os
 import re
 import sys
-from itertools import islice
 from pathlib import Path
 
 __version__ = "0.4.0"
@@ -125,6 +129,7 @@ MEMORY = os.path.join(".claude", "projects")  # under the home: each <project>/m
 MAX_CONTEXT = 20  # grep -A/-B/-C lines on a source file
 MAX_BYTES = 8000  # bytes of a write it lets pass: one long line is bloat too
 UNKNOWN = 10 ** 9  # the lines of a file whose length is not known here (gh api's raw contents)
+CHUNK = 1 << 16  # bytes read at a time when counting a file's lines
 
 SOURCE = {".py", ".sh", ".yml", ".yaml", ".js", ".cjs", ".mjs", ".tsx", ".ts", ".css", ".html", ".vue", ".svelte",
           ".astro"}
@@ -138,8 +143,10 @@ OPTIONS = FILTERS | {"-H", "--header"}
 FILES = re.compile(r"/pulls/\d+/files|/compare/|/commits/[^/?]+(?:\?|$)")  # their JSON holds every patch
 DIFF_TYPE = re.compile(r"vnd\.github(?:\.v3)?\.(?:diff|patch)\b")
 FIELD = re.compile(r"\.([A-Za-z_]\w*)")  # a field a jq filter or a template names
+SELECT = re.compile(r"\bselect\s*\(")  # a jq select( call
 RANGE = re.compile(r"(\d+|\$)(?:,(\d+|\$))?p")  # a sed -n address: 12p, 1,40p, 30,$p
 CONTEXT = re.compile(r"-[A-Za-z]*[ABC](\d*)|--(?:after-|before-)?context=(\d+)")
+LONG_CONTEXT = {"--context", "--after-context", "--before-context"}  # grep's, with the next word as the value
 RAW_TYPE = re.compile(r"vnd\.github(\.v3)?\.raw\b")
 CONTENTS = re.compile(r"/contents/([^?]+)")
 PYTHON = re.compile(r"python[0-9.]*")
@@ -203,28 +210,36 @@ def load_config(project: str) -> dict:
 # ---- the Bash rules: each simple command of a call on its own
 
 
-def too_long(lines, limit: int) -> bool:
-    """True when lines run past limit; it reads none after the first limit + 1, so a huge
-    file costs no more than a small one."""
-    return sum(1 for _ in islice(lines, limit + 1)) > limit
+def count_lines(f, stop: int | None = None) -> int:
+    """The lines of a binary file, a last one with no newline too. It reads CHUNK bytes at a
+    time, so one long line costs no more memory than a short one, and reads no further once
+    it has counted past stop, so a huge file costs no more than a small one."""
+    total, last = 0, b"\n"
+    while stop is None or total <= stop:
+        chunk = f.read(CHUNK)
+        if not chunk:
+            return total + (last != b"\n")
+        total += chunk.count(b"\n")
+        last = chunk[-1:]
+    return total
+
+
+def line_count(path: str, stop: int | None = None) -> int | None:
+    """The file's lines (counted to just past stop); None for anything but a regular file
+    it can read. ⚠️ Not a named pipe, which blocks until a writer comes, nor a device, such
+    as /dev/zero, which never ends: either would hang the hook."""
+    try:
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as f:
+            return count_lines(f, stop)
+    except OSError:
+        return None
 
 
 def long_file(path: str, limit: int) -> bool:
-    """True for a file over limit lines; False for one that cannot be read (missing, a folder)."""
-    try:
-        with open(path, "rb") as f:
-            return too_long(f, limit)
-    except OSError:
-        return False
-
-
-def line_count(path: str) -> int | None:
-    """The file's lines; None when it cannot be read (missing, a folder)."""
-    try:
-        with open(path, "rb") as f:
-            return sum(1 for _ in f)
-    except OSError:
-        return None
+    """True for a file over limit lines; False for one line_count() cannot count."""
+    return (line_count(path, limit) or 0) > limit
 
 
 def is_source(word: str) -> bool:
@@ -254,21 +269,62 @@ def options(words: list[str]) -> tuple[list[str], list[str]]:
     return filters, headers
 
 
+def steps(program: str) -> list[str]:
+    """A jq program's steps: it split at each | outside brackets and strings."""
+    found, depth, quoted, start, at = [], 0, False, 0, 0
+    while at < len(program):
+        char = program[at]
+        if quoted:
+            at += char == "\\"  # an escaped character, the ( of an interpolation too, is skipped
+            quoted = char != '"'
+        elif char == '"':
+            quoted = True
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "|" and depth == 0:
+            found.append(program[start:at])
+            start = at + 1
+        at += 1
+    return found + [program[start:]]
+
+
+def without_selects(step: str) -> str:
+    """The step with each select(...) cut out: it picks whole objects, and names no field it shows."""
+    while found := SELECT.search(step):
+        depth, at = 1, found.end()
+        while at < len(step) and depth:
+            depth += {"(": 1, ")": -1}.get(step[at], 0)
+            at += 1
+        step = step[:found.start()] + step[at:]
+    return step
+
+
+def narrowed(program: str) -> set[str]:
+    """The fields a jq program's output is narrowed to: those its last step names, but in a
+    select(...); none when that step deletes a field (del(...) prints the rest of each object)."""
+    last = steps(program)[-1]
+    return set() if "del(" in last else fields([without_selects(last)])
+
+
 def asks_patch(words: list[str], following: list[str]) -> bool:
     """True when gh api asks for a patch: an Accept header for a diff or a patch, a
     filter that names the field patch, or a files list, compare or commit whose JSON
     (every patch in it) is not narrowed to named fields, by its filter or by the jq
-    it pipes into (following: that command's words)."""
+    it pipes into (following: that command's words). A filter whose last step only
+    picks or trims whole objects (select, del) narrows nothing."""
     filters, headers = options(words)
-    named = fields(filters)
-    if any(DIFF_TYPE.search(header) for header in headers) or "patch" in named:
+    if any(DIFF_TYPE.search(header) for header in headers) or "patch" in fields(filters):
         return True
     if not any(FILES.search(word) for word in words):
         return False
     if filters:
-        return not named
-    shown_fields = fields(following) if following[:1] == ["jq"] else set()
-    return not shown_fields or "patch" in shown_fields
+        return not set().union(*map(narrowed, filters))
+    if following[:1] != ["jq"]:
+        return True
+    programs = [word for word in following[1:] if not word.startswith("-")]
+    return not set().union(*map(narrowed, programs)) or "patch" in fields(programs)
 
 
 def raw_source(words: list[str]) -> bool:
@@ -306,10 +362,10 @@ def sed_shown(words: list[str], total: int) -> int:
 
 
 def count_of(words: list[str]) -> str | None:
-    """head's or tail's count: the value of -n K, -nK, --lines=K or -K; None for none."""
+    """head's or tail's count: the value of -n K, -nK, --lines K, --lines=K or -K; None for none."""
     rest = iter(words[1:])
     for word in rest:
-        if word == "-n":
+        if word in ("-n", "--lines"):
             return next(rest, None)
         if word.startswith("--lines="):
             return word.partition("=")[2]
@@ -347,22 +403,30 @@ def shown(words: list[str], total: int) -> int:
 
 
 def context(words: list[str]) -> int:
-    """The most lines grep's -A, -B, -C (joined, in a cluster, or --context=) add."""
+    """The most lines grep's context options add: -A, -B, -C (joined, in a cluster),
+    --context, --after-context and --before-context (with = or the next word), and -NUM."""
     most, rest = 0, iter(words[1:])
     for word in rest:
         found = CONTEXT.fullmatch(word)
-        if found:
+        if word in LONG_CONTEXT:
+            value = next(rest, "0")
+        elif re.fullmatch(r"-\d+", word):
+            value = word[1:]
+        elif found:
             value = found[2] or found[1] or next(rest, "0")
-            most = max(most, int(value) if value.isdigit() else 0)
+        else:
+            continue
+        most = max(most, int(value) if value.isdigit() else 0)
     return most
 
 
 def grep_files(words: list[str]) -> list[str]:
-    """grep's file words: not its options, a -A/-B/-C value, or its pattern (the first
-    other word, unless -e gave one)."""
+    """grep's file words: not its options, a context option's value, or its pattern (the
+    first other word, unless -e gave one)."""
     found, pattern, rest = [], False, iter(words[1:])
     for word in rest:
-        if word == "-e" or (CONTEXT.fullmatch(word) and not word.startswith("--") and not word[-1].isdigit()):
+        if word == "-e" or word in LONG_CONTEXT or (CONTEXT.fullmatch(word) and not word.startswith("--")
+                                                     and not word[-1].isdigit()):
             pattern = pattern or word == "-e"
             next(rest, None)
         elif not word.startswith("-"):
@@ -385,6 +449,13 @@ def source_why(words: list[str], inputs: list[str], cwd: str, settings: dict) ->
     return None
 
 
+def program_of(words: list[str]) -> list[str]:
+    """The words from the program run on, past the shell words before it (if, then, !, time)
+    and the wrappers (VAR=x, timeout, sudo ...), its full path cut to its name."""
+    run = shellparse.unwrapped(shellparse.after_keywords(words))
+    return [os.path.basename(run[0]), *run[1:]] if run else []
+
+
 def command_why(words, inputs, piped, following, cwd, written, settings) -> tuple[str, str] | None:
     """The refusal of one simple command, or None. written: {path: the refusal of the
     command that put its output there, earlier in the same call}."""
@@ -394,10 +465,11 @@ def command_why(words, inputs, piped, following, cwd, written, settings) -> tupl
         return "patch", PATCH_WHY
     if raw_source(words) and not (following and shown(following, UNKNOWN) <= settings["max_source"]):
         return "raw", RAW_WHY.format(max_source=settings["max_source"])
-    if not piped and (found := source_why(words, inputs, cwd, settings)):
+    run = program_of(words)
+    if not piped and run and (found := source_why(run, inputs, cwd, settings)):
         return found
-    if words[0] == "cat" and not piped:
-        for path in [path_of(word, cwd) for word in words[1:] + inputs]:  # a flag counts no lines
+    if run[:1] == ["cat"] and not piped:
+        for path in [path_of(word, cwd) for word in run[1:] + inputs]:  # a flag counts no lines
             if path in written:
                 return written[path]
             if long_file(path, settings["max_lines"]):
@@ -449,8 +521,8 @@ def output_why(command: str) -> tuple[str, str] | None:
     except ValueError:
         return None
     for words, *_ in found:
-        words = shellparse.unwrapped(words)
-        if words[1:2] == ["api"] and os.path.basename(words[0]) == "gh" and output_flag(words[2:]):
+        words = program_of(words)
+        if words[1:2] == ["api"] and words[0] == "gh" and output_flag(words[2:]):
             return "output", OUTPUT_WHY
         if git_output(words):
             return "git-output", GIT_OUTPUT_WHY
@@ -464,16 +536,24 @@ def interpreter(word: str) -> str | None:
 
 
 def inline_script(words: list[str]) -> str:
-    """The script an interpreter's -c / -e gives (joined, -cprint(1), too), read among its
-    options only: after its first other word (the script file) they are the script's."""
+    """The script an interpreter's -c / -e gives: the next word, also after a group of flags
+    that ends in it (perl -ne, bash -ec, python3 -uc); joined to it (-cprint(1)); or after
+    --eval=. Read among its options only: after its first other word (the script file) they
+    are the script's."""
     flags, rest = INLINE[interpreter(words[0])], iter(words[1:])
+    letters = {flag[1] for flag in flags if len(flag) == 2}  # c, or e
     for word in rest:
+        name, joined, value = word.partition("=")
         if word in flags:
             return next(rest, "")
+        if joined and name in flags:
+            return value
         if any(map(word.startswith, flags)):
             return word[2:]
         if not word.startswith("-"):
             break
+        if not word.startswith("--") and word[-1] in letters:
+            return next(rest, "")
         if word in PYTHON_VALUE:
             next(rest, "")
     return ""
@@ -498,7 +578,7 @@ def program_size(words: list[str], heredoc: bool, size: int) -> int:
     none. Wrappers in front (env, timeout ...) are skipped."""
     if words[0] in LOOPS:
         return size
-    program = shellparse.unwrapped(words)
+    program = program_of(words)
     if not program:
         return 0
     if interpreter(program[0]):
@@ -558,7 +638,9 @@ def read_why(tool_input: dict, settings: dict) -> tuple[str, str] | None:
     if suffix in IMAGES:
         return "image", IMAGE_WHY
     if suffix in SOURCE and (total := line_count(path)) is not None:
-        if min(tool_input.get("limit") or total, total) > settings["max_source"]:
+        offset = tool_input.get("offset")  # the line it starts at: the lines before it are not shown
+        left = total - offset + 1 if isinstance(offset, int) and not isinstance(offset, bool) and offset > 1 else total
+        if min(tool_input.get("limit") or left, left) > settings["max_source"]:
             return "source", SOURCE_WHY.format(max_source=settings["max_source"], context=MAX_CONTEXT)
     if tool_input.get("limit") is None and suffix not in PAGED and long_file(path, settings["max_lines"]):
         return "long", LONG_WHY.format(path=path, max_lines=settings["max_lines"])
