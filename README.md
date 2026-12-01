@@ -229,13 +229,21 @@ It does not catch everything. These are allowed today:
 
 - a push to a branch your server protects but the config does not list,
   such as `git push origin release`: list it in `.claude/guards.json`
-- a git or gh alias, such as `git pub` set up to push to main
+- a git or gh alias: `git pub` set up to push to main, `git -c
+  alias.p='push origin main' p`, or a gh alias for `pr merge`
+- a push refspec in git's config: with `remote.origin.push` set to
+  `refs/heads/feature:refs/heads/main`, `git push origin feature` pushes to
+  main
 - a push or merge another program runs: a script file, `bash -c '...'`,
   `env -S '...'`, a Python subprocess, a `make` target
+- a push inside `"$(...)"` or backticks within double quotes, as in `echo
+  "$(git push origin main)"`
 - a push behind a program the list above does not name, such as `doas`,
-  `ionice` or `flock`
-- a push refspec in git's config (`remote.origin.push`), or a graphql query
-  read from a file
+  `ionice`, `chrt` or `flock`
+- a graphql mutation read from a file: `gh api graphql -F
+  query=@merge.graphql`
+- a `.claude/guards.json` that is a named pipe: the guard waits on it until
+  the hook's timeout, and Claude Code then lets the call through
 - commands you run yourself: it sees only the agent's Bash calls
 
 And it refuses two correct forms:

@@ -95,6 +95,15 @@ class Plain(unittest.TestCase):
                 self.assertEqual(words_of(f"cat {opener}\nhello\nEOF\ngit push origin main"),
                                  [["cat"], ["git", "push", "origin", "main"]])
 
+    def test_a_backslash_in_a_quoted_end_word_is_kept_as_bash_keeps_it(self):
+        """In '...' the end word keeps every character; in "..." a backslash
+        goes only before $ ` " and \\."""
+        for opener, end in (("<<'E\\OF'", "E\\OF"), ('<<"E\\OF"', "E\\OF"), ('<<"E\\$F"', "E$F"),
+                            ('<<"E\\`F"', "E`F"), ('<<"E\\"F"', 'E"F'), ('<<"E\\\\F"', "E\\F")):
+            with self.subTest(opener=opener, end=end):
+                self.assertEqual(words_of(f"cat {opener}\nhello\n{end}\ngit push origin main"),
+                                 [["cat"], ["git", "push", "origin", "main"]])
+
     def test_a_heredoc_fed_to_a_wrapped_shell_is_commands(self):
         for line in ("sudo bash <<EOF", "timeout 60 sh <<EOF", "if bash <<EOF", "zsh <<EOF", "/bin/dash <<EOF",
                      "ksh <<EOF"):

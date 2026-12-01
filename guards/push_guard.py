@@ -47,9 +47,12 @@ The protected branches are `main` and `master`, and each one the
 ## What it does not catch
 
 A push or merge a program runs (a script file, `bash -c '...'`, `env -S
-'...'`, a Python subprocess), a wrapper shellparse does not name (`doas`,
-`ionice`), a git or gh alias, a push refspec in git's config, a graphql
-query read from a file. It reads the agent's Bash calls only.
+'...'`, a Python subprocess), one inside `"$(...)"` or backticks within
+double quotes, a wrapper shellparse does not name (`doas`, `ionice`,
+`chrt`, `flock`), a git or gh alias, a push refspec in git's config, a
+graphql query read from a file, a `.claude/guards.json` that is a named pipe
+(the read waits until the hook's timeout). README.md lists each one. It
+reads the agent's Bash calls only.
 
 ## What it will never do
 

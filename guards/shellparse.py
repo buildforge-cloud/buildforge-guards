@@ -27,7 +27,7 @@ imports it (README.md).
 
 A string another program runs (`bash -c '...'`, `env -S '...'`, `ssh host
 '...'`), a `$(...)` or a backtick, a script file, a shell function or alias,
-a wrapper WRAPPERS does not name (`doas`, `ionice`, `flock`). A guard that
+a wrapper WRAPPERS does not name (`doas`, `ionice`, `chrt`, `flock`). A guard that
 needs one of those reads it itself.
 
 A bad quote raises ValueError from split(): bash refuses such a call too, so
@@ -51,10 +51,10 @@ PIPES = {"|", "|&"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}  # a heredoc fed to one of these is commands
 FD = re.compile(r"\d+(?=[<>])")  # the 2 of 2>: shlex splits it off, so it gets MARK first
 MARK = "\x00"  # a word that starts with it is the fd of the redirection after it
-# A heredoc's end word, quoted in any part (<<'EOF', <<\EOF, <<E'OF'): bash ends
-# the body at a line that is the word with its quotes and backslashes taken out.
-HEREDOC = re.compile(r"<<-?\s*((?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^\s'\"\\<>|&;()])+)")
-UNQUOTE = re.compile(r"\\(.)|['\"]")
+# A heredoc's end word, quoted in any part (<<'EOF', <<\EOF, <<E'OF', <<"E\"F"):
+# end_word() reads it as bash does.
+HEREDOC = re.compile(r"<<-?\s*((?:\\.|'[^'\n]*'|\"(?:\\.|[^\"\\\n])*\"|[^\s'\"\\<>|&;()])+)")
+DOUBLE_QUOTE_ESCAPES = "$`\"\\"  # in "...", a backslash goes only before one of these
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")  # a VAR=val word in front of a command
 # A wrapper that runs the command after it: (its options that take the next word, the
 # words it takes after its options, such as timeout's duration).
@@ -82,6 +82,34 @@ def line_end(command, at):
     """Where the line that holds `at` ends: its newline, or the command's end."""
     stop = command.find("\n", at)
     return len(command) if stop < 0 else stop
+
+
+def end_word(word):
+    """A heredoc's end word as bash reads it, its quotes removed: in '...' every
+    character is kept as it is; in "..." a backslash goes only before $ ` " and \\;
+    outside quotes a backslash goes and the character after it stays. The word
+    is one HEREDOC matched, so each quote it opens it closes."""
+    out, at = [], 0
+    while at < len(word):
+        char = word[at]
+        if char == "'":
+            stop = word.index("'", at + 1)
+            out.append(word[at + 1:stop])
+            at = stop + 1
+        elif char == '"':
+            at += 1
+            while word[at] != '"':
+                escaped = word[at] == "\\" and word[at + 1] in DOUBLE_QUOTE_ESCAPES
+                out.append(word[at + 1] if escaped else word[at])
+                at += 2 if escaped else 1
+            at += 1
+        elif char == "\\":
+            out.append(word[at + 1:at + 2])
+            at += 2
+        else:
+            out.append(char)
+            at += 1
+    return "".join(out)
 
 
 def skip_bodies(command, at, ends, sizes):
@@ -135,7 +163,7 @@ def plain(command, bodies=None):
         elif arith and command.startswith("))", at):
             arith, take = arith - 1, 2
         elif not arith and (heredoc := HEREDOC.match(command, at)):
-            ends.append(UNQUOTE.sub(lambda found: found.group(1) or "", heredoc[1]))
+            ends.append(end_word(heredoc[1]))
             take = heredoc.end() - at
         elif char.isdigit() and prev in WORD_START and (fd := FD.match(command, at)):
             out.append(MARK)

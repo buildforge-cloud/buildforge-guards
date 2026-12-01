@@ -95,6 +95,8 @@ REFUSED = {
     "a push continued over two lines": "git \\\npush origin main",
     "a push after a heredoc whose end word is quoted": "cat <<\\EOF\nhello\nEOF\ngit push origin main",
     "a push in a heredoc fed to sudo bash": "sudo bash <<EOF\ngit push origin main\nEOF",
+    "a push after a heredoc whose single-quoted end word keeps its backslash":
+        "cat <<'E\\OF'\nhello\nE\\OF\ngit push origin main",
     "gh api with a full URL": "gh api -X PUT https://api.github.com/repos/o/r/pulls/5/merge",
     "gh api with a server's full URL": "gh api -X PUT https://git.example.com/api/v3/repos/o/r/pulls/5/merge",
     "gh api merge-upstream, which writes a fork's branch": "gh api -X POST repos/o/r/merge-upstream -f branch=main",
