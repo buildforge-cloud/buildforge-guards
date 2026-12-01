@@ -3,14 +3,15 @@
 > **Private draft.** Not released yet: names, layout and licence holder may still change.
 
 Claude Code guards: hooks that stop an AI agent from hurting live systems or
-wasting tokens. Each guard is one Python file, standard library only, with its
-own tests.
+wasting tokens, and a nudge that asks it to turn a lesson into code. Each
+guard is one Python file, standard library only, with its own tests.
 
 | Guard | Stops |
 |---|---|
 | [`compose_guard`](guards/compose_guard.py) | `docker compose up`, `stop`, `docker run` and the like, where they would recreate or stop live containers |
 | [`push_guard`](guards/push_guard.py) | `git push` to `main`, `master` or a branch you list, `gh pr merge`, and `gh api` calls that merge or write a branch |
 | [`context_guard`](guards/context_guard.py) | the reads and writes that fill a session's context: a whole PR diff, a long file or source read, an image, a long program typed into a call, file text written in the chat |
+| [`memory_nudge`](guards/memory_nudge.py) | the first write of each memory in a session, once, to ask whether a gate in code (a test, a hook, a check) could do the memory's job instead |
 
 [`shellparse`](guards/shellparse.py) and [`claude_tmp`](guards/claude_tmp.py)
 are no guards. `shellparse` is the shell reader `push_guard` and
@@ -585,6 +586,149 @@ written.
 As for `compose_guard`: delete its hook entry from `.claude/settings.json`,
 or open `/hooks` in Claude Code. To make a refused read yourself, run the
 command in your own terminal.
+
+## memory_nudge
+
+### What it stops
+
+Claude Code can save memories: notes in
+`~/.claude/projects/<project>/memory/` that later sessions read back. A
+memory works only when it is recalled. A gate in code, such as a test, a hook
+or a check in a script that already runs, works every time. Much of what an
+agent writes down as a lesson ("check X before Y") is a rule such a gate
+could hold instead.
+
+This nudge asks that question once, before a memory is saved. It is a
+`PreToolUse` hook on `Write`, `Edit` and `Bash`, and it denies, once per
+memory file and session:
+
+- the first `Write` or `Edit` of a memory file,
+  `~/.claude/projects/<project>/memory/<name>.md`
+- the first Bash call that writes one with a redirect (`>`, `>>`) or `tee`,
+  with any flags. `~`, `$HOME` and `${HOME}` are read as your home, and `//`
+  or `/./` in a path as `/`, so a Bash write and a `Write` of one file count
+  once.
+
+The denial asks whether a gate in code could do the memory's job, and asks
+for one line in the memory: `Deterministic: <the gate>` or `Deterministic: no
+(<why>)`. The agent's next write of that file passes, so nothing is lost.
+
+It allows:
+
+- the second and later writes of a memory file in a session
+- a write whose new text holds a line that starts with the marker,
+  `Deterministic:` by default. A bold, list or quote mark before it is fine,
+  as in `**Deterministic:**`. For an `Edit`, the line may already be in the
+  file.
+- the index: `echo '- [A](a.md)' >> ~/.claude/projects/p/memory/MEMORY.md`
+- a read: `cat ~/.claude/projects/p/memory/a.md`
+- a file that is no memory: `echo x > ~/.claude/projects/p/notes.md`, a
+  `.txt` file, a file in a subfolder of `memory/`
+
+It remembers which files it has asked about in one JSON file per user in
+the temp folder, `memory-nudge-<uid>.json`, so a new session asks again. A
+state file it cannot read starts over.
+
+It never blocks a write because of its own trouble. If the input cannot be
+read, the state file cannot be written, or anything goes wrong inside the
+nudge, the write is allowed, with one line on stderr. A denial it cannot
+remember is no denial, since it would deny that file forever.
+
+It denies for every session that loads it, a person's own Claude Code
+session too: it does not know who is asking.
+
+It does not catch everything. These are allowed today:
+
+- a file written by a program, not a redirect or `tee`: `cp draft.md
+  ~/.claude/projects/p/memory/a.md`, `python3 -c '...'`
+- a relative path: `cd ~/.claude/projects/p/memory && echo x > a.md`
+- a quoted path with a space in it: `echo x >
+  "$HOME/.claude/projects/p/memory/my note.md"`
+- a `MultiEdit` or `NotebookEdit` of a memory file
+- a memory folder under a `CLAUDE_CONFIG_DIR` other than `~/.claude`
+- a `.claude/guards.json` that is a named pipe, as for `push_guard`
+- a `BF_GUARDS_RULELOG` that is a named pipe: the denial is written, then
+  the nudge waits on the log until the hook's timeout
+- writes you make yourself: it sees only the agent's calls
+
+### Install by hand
+
+Requires `python3` (3.9 or newer). No packages.
+
+1. Copy [`guards/memory_nudge.py`](guards/memory_nudge.py) to
+   `.claude/hooks/` in your project. It needs no other file.
+2. Add this hook entry to the project's `.claude/settings.json`. If the file
+   already has a `PreToolUse` list, add the item to it.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/memory_nudge.py\" || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+3. Commit the file, as for `compose_guard`, so every clone is nudged.
+
+The `|| true` is there for the same reason as for `compose_guard`: a moved
+file must not block every write.
+
+Memories are kept per user, so the nudge fits every project at once: put the
+file in `~/.claude/hooks/` and the same entry in `~/.claude/settings.json`,
+with `python3 ~/.claude/hooks/memory_nudge.py || true` as the command.
+
+### Configure (optional)
+
+With no config the marker is `Deterministic:`. A project can name its own in
+`.claude/guards.json`:
+
+```json
+{
+  "memory_nudge": {
+    "marker": "Gate:"
+  }
+}
+```
+
+- `marker` (`Deterministic:`): what the line that lets a write pass starts
+  with. The denial names it.
+
+A marker the nudge cannot use keeps `Deterministic:`: one that is not a
+string, or holds no letter or digit, since `""` or `"-"` would match most
+lines. So no config makes the line optional or turns the nudge off. A file
+the nudge cannot read (broken JSON, say) keeps the default too. The file is
+read from `$CLAUDE_PROJECT_DIR`, as for the other guards; all of them can
+share it, each in its own section.
+
+### Log each denial (optional)
+
+With `BF_GUARDS_RULELOG` set to a file path, each denial appends one JSON
+line to that file, as for `context_guard`:
+
+```text
+{"ts": "2026-01-02T12:00:00+00:00", "guard": "memory_nudge", "rule": "memory", "tool": "Write"}
+```
+
+The line is written after the answer. If it cannot be written, the nudge
+says so on stderr and the answer stays as it was. Unset or empty, nothing is
+written.
+
+### Turn it off
+
+As for `compose_guard`: delete its hook entry from `.claude/settings.json`,
+or open `/hooks` in Claude Code. The denial says so too. To save one memory
+without the question, put the marker line in it.
 
 ## Tests
 
