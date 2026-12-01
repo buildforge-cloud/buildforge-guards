@@ -142,3 +142,18 @@ that fail or flood. The decisions the code does not say:
   quote-split `gi''t push` reads as a push to `refusal()`, but the hook's
   first look at the call skips it. The two copies of the test helpers are
   one file, `tests/support.py`.
+
+## 2026-12-01 -- the README names two more context_guard gaps (#15)
+
+- The second review of the move named two calls the guard lets through that
+  the README did not: `node -p '...'` and `node --print '...'` (the guard
+  counts only node's `-e` and `--eval`, so a program that node prints is not
+  counted, however long), and `gh api repos/OWNER/REPO/compare/a...b --jq
+  .files` (a filter that names a field passes, but each file in `.files`
+  holds its patch, as for a commit).
+- Both are in the README's "allowed today" list, and in `GAPS` in
+  `tests/test_context_guard.py`, which sends each through the hook. The
+  guard is unchanged.
+- The fragment of #13 for CLAUDE.md is folded in: the test helpers, git's
+  options in `shellparse.py`, `claude_tmp.py`, what the config cannot do,
+  and the two `GAPS` tables.
