@@ -26,13 +26,10 @@ _Source: `README.md`, "Install by hand" and "What it stops"; the Why of the 0.1.
 
 ## Now
 
-1. Move the shell reader and the push guard here, each with its tests and a
-   `.claude/guards.json` list of protected branches, released as 0.3.0 (open).
-2. compose_guard's `protected_containers` reads a flow-style
-   `web: {container_name: x}`; today only a block-style line counts, and the
-   README does not list the gap (no issue).
+Nothing open. The next step is one of the open questions below: which guard
+comes next.
 
-_Source: the open issue for the shell reader and push guard; the 0.1.1 issue, which left the flow-style gap for later; `guards/compose_guard.py`, `CONTAINER_NAME`. Done: compose_guard moved here (v0.1.0), the later-line fix (v0.1.1), the rule gaps (v0.2.0)._
+_Source: the closed issues and the tags. Done: compose_guard moved here (v0.1.0), the later-line fix (v0.1.1), the rule gaps (v0.2.0), the shell reader and the push guard (v0.3.0), compose_guard reading a flow-style and a JSON `container_name` (compose_guard 0.3.1, not yet tagged)._
 
 ## Not doing
 
@@ -53,11 +50,13 @@ _Source: `CLAUDE.md`; `README.md`, "Configure"; `.github/workflows/test.yml`; th
 
 No measure or target is written down. What can be counted today:
 
-- Guards in the pack: 1 (compose_guard 0.2.0).
-- Releases: 3 tags (`v0.1.0`, `v0.1.1`, `v0.2.0`), all from 2026-11-30.
-- Tests: 49, all passing: `python3 -m unittest discover -s tests`.
+- Guards in the pack: 2 (compose_guard 0.3.1, push_guard 0.3.0), and the
+  shell reader push_guard imports (shellparse 0.3.0).
+- Releases: 4 tags (`v0.1.0`, `v0.1.1`, `v0.2.0` from 2026-11-30, `v0.3.0`
+  from 2026-12-01).
+- Tests: 122, all passing: `python3 -m unittest discover -s tests`.
 
-_Source: `README.md`, the guard table; `git tag`; the test run of 2026-12-01._
+_Source: `README.md`, the guard table; each guard's `__version__`; `git tag`; the test run of 2026-12-01._
 
 ## Open questions
 

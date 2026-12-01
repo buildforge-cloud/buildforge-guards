@@ -680,6 +680,62 @@ class ProtectedContainers(InAProject):
         self.assertAllowed(f"docker compose -p shop-localtest -f {self.LOCAL} ps")
 
 
+class FlowStyleContainerNames(InAProject):
+    """⚠️ YAML sets the same name on one line too, `web: {container_name: x}`,
+    and a compose file may be JSON. Up to 0.3.0 only a line that STARTS with
+    `container_name:` counted, so these recreated a protected container."""
+
+    LOCAL = "docker-compose.local.yml"
+
+    def setUp(self):
+        super().setUp()
+        self.configure(protected_containers=["shop_db"])
+
+    def assertFileDenied(self, text: str) -> None:
+        self.write_compose(self.LOCAL, text)
+        reason = self.assertDenied(SCOPED.format(file=self.LOCAL))
+        self.assertIn("shop_db", reason, "the denial must name the container")
+
+    def assertFileAllowed(self, text: str) -> None:
+        self.write_compose(self.LOCAL, text)
+        self.assertAllowed(SCOPED.format(file=self.LOCAL))
+
+    def test_a_flow_mapping_under_a_service(self):
+        self.assertFileDenied("services:\n  web: {container_name: shop_db}\n")
+
+    def test_a_quoted_name_that_is_not_the_first_key(self):
+        self.assertFileDenied('services:\n  web: {image: postgres, container_name: "shop_db"}\n')
+
+    def test_a_whole_file_on_one_line(self):
+        self.assertFileDenied("services: {web: {container_name: shop_db}}\n")
+
+    def test_a_flow_mapping_over_several_lines(self):
+        self.assertFileDenied("services:\n  web: {image: postgres,\n    container_name: shop_db}\n")
+
+    def test_a_comma_after_the_name_is_not_part_of_it(self):
+        self.assertFileDenied("services:\n  web: {container_name: shop_db, image: postgres}\n")
+
+    def test_a_json_compose_file(self):
+        self.assertFileDenied('{"services": {"web": {"image": "postgres", "container_name": "shop_db"}}}\n')
+
+    def test_a_longer_name_in_a_flow_mapping_is_allowed(self):
+        self.assertFileAllowed("services:\n  web: {image: postgres, container_name: shop_db_test}\n")
+
+    def test_what_only_mentions_the_key_is_not_a_name(self):
+        for text in ("# services: {web: {container_name: shop_db}}\n",
+                     "services:\n  web: {image: postgres}  # was {container_name: shop_db}\n",
+                     "services:\n  web: {image: container_name_tool}\n",
+                     "services:\n  web: {image: container_name_tool, command: shop_db}\n",
+                     'services:\n  web: {image: postgres, command: "a, container_name: shop_db"}\n',
+                     "services:\n  web: {image: postgres, command: 'x {container_name: shop_db}'}\n",
+                     'services:\n  web: {image: postgres, command: "a \\", container_name: shop_db"}\n',
+                     "services:\n  web: {image: postgres, x_container_name: shop_db}\n",
+                     "services:\n  web: {container_name_tool: shop_db}\n",
+                     "services:\n  web: {image: postgres, labels: {mycontainer_name: shop_db}}\n"):
+            with self.subTest(text=text):
+                self.assertFileAllowed(text)
+
+
 class WhereTheConfigIsRead(InAProject):
     def test_from_the_project_the_harness_names(self):
         self.configure(protected_compose_files=["docker-compose.prod.yml"])
