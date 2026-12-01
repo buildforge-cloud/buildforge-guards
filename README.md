@@ -375,9 +375,9 @@ The guard is a `PreToolUse` hook on `Bash`, `Read`, `Write`, `Edit`,
   cannot know, unless it pipes into `head`, `tail` or `sed` that shows at
   most 60 lines
 - `source`: a read that shows over 60 lines of a source file (`.py`, `.ts`,
-  `.js`, `.sh`, `.yml`, `.html`, `.css` and the like): `Read` (its limit, or
-  the whole file), `cat`, `sed` (its `-n` line ranges are counted), `head`,
-  `tail` or `awk`; and `grep` with over 20 lines of context on one
+  `.js`, `.sh`, `.yml`, `.html`, `.css` and the like): `Read` (what its
+  offset and limit leave), `cat`, `sed` (its `-n` line ranges are counted),
+  `head`, `tail` or `awk`; and `grep` with over 20 lines of context on one
 - `long`: `Read` with no limit, or `cat`, of any file over 300 lines
 - `image`: `Read` of a `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`
 - `program`: the programs typed into one Bash call, over 600 characters in
