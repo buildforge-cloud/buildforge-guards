@@ -18,3 +18,127 @@ who holds the copyright, and which guards follow the push guard.
 
 This log starts with this entry, so the earlier releases (`v0.1.0` to
 `v0.2.0`, all on 2026-11-30) are not in it; their commits say what each did.
+
+## 2026-12-01 -- the shell reader and the push guard move into the pack
+
+`guards/shellparse.py` and `guards/push_guard.py`, both 0.3.0, each with its
+tests. The decisions the code does not say:
+
+- The protected branches are `main` and `master` by default. `staging`,
+  which the guard's first home also protected, is now a config entry. The
+  `.claude/guards.json` list only adds, as every config here does, so an
+  empty or broken list keeps `main` and `master`.
+- shellparse holds `unwrapped()` and `after_keywords()` as well as `plain`,
+  `split` and `runs`: push_guard reads every command through them, and they
+  read the shell, not a push.
+- `refusal()` returns `(rule, why)`, with a plain rule name (`default`,
+  `unnamed`, `current`, `wildcard`, `merge`, `api`, `graphql`), so a wrapper
+  that logs refusals can name each one without matching its text.
+- Left out: the own-issue branch rule for one kind of agent, the lookup of
+  who is asking, and the refusal log. A wrapper adds those on top. This guard
+  refuses for every session that loads it.
+- shellparse was checked once against the reader it was copied from, on the
+  3,580 strings of that reader's tests: none read differently. The check is
+  not kept, because it needs the old code.
+- The self-review then found bypasses that the copy had brought along, and
+  they are fixed here, so the pack's reader is no longer an exact copy. It
+  now joins a line ended by `\`, ends a heredoc where bash ends it when its
+  end word is quoted (`<<\EOF` ends at `EOF`, but `<<'E\OF'` at `E\OF`: in
+  single quotes a backslash stays, in double quotes it goes only before `$`,
+  a backtick, `"` and `\`), reads a heredoc fed to a wrapped shell (`sudo bash <<EOF`) or
+  to zsh, dash or ksh, and sees through `nohup`, `setsid` and `stdbuf`. On
+  the old reader's 3,580 strings it still reads the same. The push guard now
+  also refuses a bare `:` refspec (git pushes every matching branch, the
+  default one too), a ref the shell fills in (`$BRANCH`), `gh api` by full
+  URL, `merge-upstream`, and the graphql `enqueuePullRequest` and
+  `deleteRef`. It allows `git push --tags`, which git uses to push the tags
+  alone.
+
+## 2026-12-01 -- compose_guard reads a flow-style and a JSON container_name (#11)
+
+compose_guard 0.3.1. Up to 0.3.0, `protected_containers` matched only a line
+that starts with `container_name:`, so `web: {image: y, container_name: x}`,
+a whole file on one line, and a JSON compose file all set a protected name
+unseen, and `-p` with `-f` on such a file recreated the live container.
+
+The decisions the code does not say:
+
+- No YAML parser: the guards stay standard library only. Each line is read
+  left to right as pieces: a `container_name` key with its name, a quoted
+  string, a comment, or one other character. The key counts only at the
+  line's start or just after a `{` or `,`, which is where a key can begin.
+  Reading quoted strings whole first is what keeps `command: "a,
+  container_name: x"` from counting.
+- A name now ends at `,` and `}` too, which no container name can hold, so
+  `{container_name: x, image: y}` and a flow mapping that closes on the
+  name's line name `x`, not `x,` or `x}`.
+- The self-review found that a compose file saved as UTF-16 (with its byte
+  order mark, which compose's YAML reader takes) was read as UTF-8 and named
+  nothing. The first two bytes now pick the encoding. UTF-32 is left out:
+  compose's reader does not take it either.
+- Still not seen, and now written in the README: a name set by a variable,
+  on the line after its key, or in a file the compose file includes or
+  extends. Each needs compose's own reading of the file, which is a bigger
+  step than one more pattern.
+
+## 2026-12-01 -- the context guard moves into the pack (#13)
+
+`guards/context_guard.py` and `guards/claude_tmp.py`, both 0.4.0, each with
+its tests. The context guard keeps big dumps out of a session's context: a
+whole PR diff, a patch, a long file or source read, an image, a long program
+typed into a call, file text written in the chat, and the two output flags
+that fail or flood. The decisions the code does not say:
+
+- Only the generic rules moved. The rules that name the first home's own
+  tools, the code-file rule, the turn counts and the Stop and PostToolUse
+  hooks stay there. So a short script written in an exempt scratchpad passes
+  here, where the first home refuses it as code.
+- `refusal()` returns `(rule, why)` with a plain rule name and no rule id in
+  the text, as push_guard does, so a wrapper can log or prefix each refusal
+  by its name. `BF_GUARDS_RULELOG` is the pack's own hook point: one JSON row
+  per refusal, written after the answer, never changing it.
+- The config can only tighten this guard, as every config here does: a
+  lower limit applies, a raise is ignored as a value the guard cannot use
+  is, and the config exempts no folder. The issue first asked for limits
+  that go both ways and for exemptions in the config; the review turned
+  that down, since one file write, the agent's own too, would then loosen
+  the guard. Exempt folders come from code instead: a hook that calls
+  `refusal()` passes `scratchpads` and `memories`, and `claude_tmp.py` gives
+  Claude Code's own scratchpad roots for that. The hook run on its own
+  exempts none, so it needs only `shellparse.py` beside it.
+- With no folder exempt, every Write and Edit is refused, as before: the
+  guard is for a session that hands file work to a subagent.
+- git's own options (`-C`, `--namespace` and the rest) are one table, in
+  `shellparse.py` 0.4.0 with `git_verb()`, for push_guard (0.3.1) and this
+  guard alike. The first copy here missed `--namespace`, `--config-env` and
+  `--attr-source`, so `git --namespace x show ... --output=y` passed.
+  push_guard keeps a `git_verb()` that calls the reader's, for a wrapper
+  that reads git's verb through it.
+- A subagent's call passes every rule but the two output flags: a refusal
+  hands the work to a subagent, so refusing the subagent too would leave no
+  way through. In the first home that held only because the guard ran for
+  one session; here it is the rule.
+- `claude_tmp.py` holds only what the write rule needs (`own_root`,
+  `own_roots`). The readers of other sessions' folders, and a home cache
+  folder one machine uses, stay in the first home.
+- On the 396 Bash rows moved with the rules, the first home's hooks and
+  this guard give the same rule for all but one: `nohup python3 -c "..."`,
+  which the pack's shell reader sees through. The check needs the old code,
+  so it is not kept.
+- The self-review then found reads and programs the moved rules let
+  through, the first home's too, and this guard now refuses them: a script
+  flag at the end of a group (`perl -ne`, `bash -ec`), a jq filter whose
+  last step keeps whole objects (`select(...)`, `del(...)`), `--lines K`
+  and `--context K`, and a reader behind a wrapper or a shell word
+  (`timeout 5 cat`). So the pack refuses more than the rules it was moved
+  from, on 25 of the 38 rows the review added. One row goes the other way:
+  `node --eval="..."` at exactly the limit passes, which the old code
+  counted 5 characters too long.
+- It counts the lines of a regular file only, in 64 KB pieces. Before, a
+  named pipe hung the hook on its open, `/dev/zero` never ended, and one
+  very long line was held in memory whole, on a host other work shares.
+- push_guard's README now names each gap the review of its move found, and a
+  test sends each one through the hook, not through `refusal()`: a
+  quote-split `gi''t push` reads as a push to `refusal()`, but the hook's
+  first look at the call skips it. The two copies of the test helpers are
+  one file, `tests/support.py`.
