@@ -62,7 +62,7 @@ No measure or target is written down. What can be counted today:
   context_guard.
 - Releases: 8 tags (`v0.1.0`, `v0.1.1`, `v0.2.0` from 2026-11-30; `v0.3.0`
   to `v0.5.0` from 2026-12-01; `v0.6.0` from 2026-12-02).
-- Tests: 376, all passing: `python3 -m unittest discover -s tests`.
+- Tests: 387, all passing: `python3 -m unittest discover -s tests`.
 
 _Source: `README.md`, the guard table; `hooks/hooks.json`; each guard's `__version__`; `git tag`; the test run of 2026-12-02._
 

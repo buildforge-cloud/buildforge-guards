@@ -9,13 +9,19 @@ repo of this repo's owner other than this one, a role of the maintainers' own wa
 working, or a ticket number; a page fails, too, on a link to an issue, a link off
 this repo, or a link that does not open. Stdlib only, like the guards.
 
-This file holds the shapes, so it is the one file the scan skips.
+This file holds the shapes, so it is the one file the scan skips. A shape can find
+what is no name of ours: the role rule finds any worker, a service worker or Web
+Workers too. A page that needs one narrows the rule, with a pair test, rather than
+the page. This repo's own issue numbers, as in the log's headings, are no ticket
+of ours: they open once the repo is public.
 """
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,12 +34,16 @@ PLUGIN_JSON = ROOT / ".claude-plugin" / "plugin.json"
 MARKETPLACE_JSON = ROOT / ".claude-plugin" / "marketplace.json"
 
 REPOSITORY = json.loads(PLUGIN_JSON.read_text(encoding="utf-8"))["repository"]
-OWNER, REPO = re.fullmatch(r"https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?", REPOSITORY).groups()
+_THIS_REPO = re.fullmatch(r"https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?", REPOSITORY)
+if _THIS_REPO is None:
+    raise AssertionError(f"plugin.json's repository is no GitHub address, so the scan cannot tell "
+                         f"this repo from another: {REPOSITORY!r}")
+OWNER, REPO = _THIS_REPO.groups()
 
 
 # Each shape a file of ours must not hold, in code and prose alike.
 EVERY_FILE = tuple((rule, re.compile(rx, re.I)) for rule, rx in (
-    ("an e-mail address", r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b"),
+    ("an e-mail address", r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b(?!:)"),  # not git@host:path
     ("an IP address", r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"),
     ("a home folder", r"(?<![\w.~])/(?:home|Users)/[\w.-]+|(?<![\w.~])/root/"),
     ("another repo of this repo's owner",
@@ -48,17 +58,44 @@ def names_in(text: str) -> list[tuple[str, str]]:
     return [(rule, m.group(0)) for rule, rx in EVERY_FILE for m in rx.finditer(text)]
 
 
+BOMS = ((codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"),  # before UTF-16's
+        (codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be"))
+NOT_TEXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf"}
+
+
+def findings_in_file(path: Path) -> list[tuple[str, str]]:
+    """names_in() of a file's text: UTF-8, or UTF-16 or UTF-32 with its byte order mark.
+    A file that is none of those is a finding of its own, unless it is an image or a PDF:
+    a file the scan cannot read is never passed as one that names nothing."""
+    data = path.read_bytes()
+    codec, start = next(((c, len(bom)) for bom, c in BOMS if data.startswith(bom)), ("utf-8", 0))
+    try:
+        return names_in(data[start:].decode(codec))
+    except UnicodeDecodeError:
+        return [] if path.suffix.lower() in NOT_TEXT else [("a file that is not UTF-8 text", path.name)]
+
+
 def prose(text: str) -> str:
-    """The text a reader follows: fenced blocks and code spans, which show commands, are cut."""
+    """The text a reader follows: fenced blocks and code spans, which show commands, are cut.
+    A code span ends at a run of as many backticks as it opened with."""
     text = re.sub(r"^[ \t]*```.*?^[ \t]*```", "", text, flags=re.S | re.M)
-    return re.sub(r"`[^`]*`", "", text)
+    return re.sub(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", "", text, flags=re.S)
 
 
 def slugs(path: Path) -> set[str]:
-    """The anchors GitHub gives the headings of a Markdown file."""
+    """The anchors GitHub gives the headings of a Markdown file: a link keeps its text,
+    and a repeated heading gets -1, -2 and so on."""
     text = re.sub(r"^[ \t]*```.*?^[ \t]*```", "", path.read_text(encoding="utf-8"), flags=re.S | re.M)
-    return {re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-")
-            for h in re.findall(r"^#{1,6}[ \t]+(.+?)[ \t#]*$", text, re.M)}
+    found: set[str] = set()
+    for heading in re.findall(r"^#{1,6}[ \t]+(.+?)[ \t#]*$", text, re.M):
+        heading = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading)
+        slug = re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+        n, unique = 0, slug
+        while unique in found:
+            n += 1
+            unique = f"{slug}-{n}"
+        found.add(unique)
+    return found
 
 
 def page_findings(text: str, where: Path) -> list[tuple[str, str]]:
@@ -67,9 +104,12 @@ def page_findings(text: str, where: Path) -> list[tuple[str, str]]:
     found = [("an issue or pull request", m.group(0))
              for m in re.finditer(r"(?<![\w&#/])#\d+\b|https?://\S*?/(?:issues|pull)/\d+", text)]
     for url in re.findall(r"https?://[^\s)>\]\"']+", text):
+        url = url.rstrip(".,;:!?")  # the end of a sentence
         if not re.match(rf"{re.escape(REPOSITORY)}(?:\.git)?(?:[/#]|$)", url):
             found.append(("a link off this repo", url))
-    for target in re.findall(r"\[[^\]]*\]\(([^)\s]+)\)", text):
+    inline = re.findall(r"\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'(][^)]*)?\)", text)  # an optional title
+    defined = re.findall(r"^[ \t]{0,3}\[[^\]]+\]:[ \t]*<?([^\s>]+)>?", text, re.M)  # [ref]: target
+    for target in inline + defined:
         if re.match(r"[a-z][\w+.-]*:", target, re.I):
             continue  # a URL: the rule above reads it
         path, _, anchor = target.partition("#")
@@ -95,6 +135,9 @@ class EveryFileRule(unittest.TestCase):
 
     def test_the_plugin_s_id_is_no_e_mail_address(self):
         self.assertLeaves("/plugin install buildforge-guards@buildforge-guards")
+
+    def test_an_ssh_clone_address_is_no_e_mail_address(self):
+        self.assertLeaves(f"git clone git@github.com:{OWNER}/{REPO}.git")
 
     def test_an_ip_address(self):
         self.assertFinds("ssh 10.0.0.5", "an IP address")
@@ -163,8 +206,22 @@ class PageRule(unittest.TestCase):
     def test_this_repo_and_a_url_in_code_are_no_link_off_it(self):
         self.assertEqual(self.rules(f"[the repo]({REPOSITORY}), or `gh api https://HOST/api/graphql`"), [])
 
+    def test_this_repo_at_the_end_of_a_sentence_is_no_link_off_it(self):
+        self.assertEqual(self.rules(f"See {REPOSITORY}. Or {REPOSITORY}/issues, then {REPOSITORY}; done"), [])
+
     def test_a_link_to_a_file_that_is_not_there(self):
         self.assertIn("a link that does not open", self.rules("[x](no_such_guard.md)"))
+
+    def test_a_link_with_a_title_to_a_file_that_is_not_there(self):
+        self.assertIn("a link that does not open", self.rules('[x](no_such_guard.md "the guard")'))
+        self.assertEqual(self.rules('[x](compose_guard.md "the guard")'), [])
+
+    def test_a_reference_link_to_a_file_that_is_not_there(self):
+        self.assertIn("a link that does not open", self.rules("[x][g]\n\n[g]: no_such_guard.md\n"))
+        self.assertEqual(self.rules("[x][g]\n\n[g]: compose_guard.md#fails-open\n"), [])
+
+    def test_a_link_after_a_double_backtick_code_span(self):
+        self.assertIn("a link that does not open", self.rules("``a ` b`` and [x](no_such_guard.md), then `c`"))
 
     def test_a_link_out_of_the_repo(self):
         self.assertIn("a link that does not open", self.rules("[the folder above](../..)"))
@@ -179,8 +236,18 @@ class PageRule(unittest.TestCase):
 
 
 def repo_files(root: Path = ROOT) -> list[Path]:
-    """Every file the repo publishes: each top-level entry but the dot ones git and
-    Claude Code keep, a cache or a virtual env. This file holds the shapes, so it is left out."""
+    """Every file the repo publishes: in a git checkout, the files git tracks. With no git
+    (a downloaded archive), each top-level entry but the dot ones git and Claude Code keep,
+    a cache or a virtual env. This file holds the shapes, so it is left out."""
+    if (root / ".git").exists():
+        try:
+            listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True,
+                                    timeout=60, check=True).stdout.decode("utf-8", "surrogateescape")
+        except (OSError, subprocess.SubprocessError):
+            listed = None  # no git program, or git will not read this checkout: walk it
+        if listed is not None:
+            return [root / rel for rel in sorted(listed.split("\0"))
+                    if rel and (root / rel).is_file() and (root / rel).resolve() != THIS]
     out = []
     for top in sorted(root.iterdir()):
         if top.name.startswith(".") and top.name not in (".github", ".claude-plugin", ".gitignore"):
@@ -201,7 +268,55 @@ def pages() -> list[Path]:
             PLUGIN_JSON, MARKETPLACE_JSON]
 
 
+class AFile(unittest.TestCase):
+    """A file is read as git would show it: UTF-8, or UTF-16 or UTF-32 with its byte order
+    mark. A file it cannot read as text is a finding, unless it is an image or a PDF."""
+
+    def found(self, name: str, data: bytes) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_bytes(data)
+            return [rule for rule, _ in findings_in_file(path)]
+
+    def test_utf8(self):
+        self.assertEqual(self.found("a.md", "café, someone@example.com".encode()), ["an e-mail address"])
+
+    def test_utf16_and_utf32_with_a_byte_order_mark(self):
+        for codec in ("utf-16", "utf-16-be", "utf-32", "utf-8-sig"):
+            data = "someone@example.com".encode(codec)
+            if codec == "utf-16-be":
+                data = b"\xfe\xff" + data
+            with self.subTest(codec=codec):
+                self.assertEqual(self.found("a.md", data), ["an e-mail address"])
+
+    def test_a_file_that_is_no_text_is_a_finding(self):
+        self.assertEqual(self.found("notes.txt", "café".encode("latin-1")), ["a file that is not UTF-8 text"])
+
+    def test_an_image_is_not_read(self):
+        self.assertEqual(self.found("shot.png", b"\x89PNG\r\n\x1a\n\xff\xfe\xfd"), [])
+
+
+class Anchors(unittest.TestCase):
+    def test_github_s_anchors_for_a_repeated_heading_and_a_heading_with_a_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Path(tmp) / "p.md"
+            md.write_text("# p\n\n## Turn it off\n\n## Turn it off\n\n## `x` and [the link](y.md)\n",
+                          encoding="utf-8")
+            self.assertEqual(slugs(md), {"p", "turn-it-off", "turn-it-off-1", "x-and-the-link"})
+
+
 class TheRepo(unittest.TestCase):
+    def test_in_a_git_checkout_the_scan_reads_the_files_git_tracks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("README.md", ".claude/guards.json", "notes.txt"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("x", encoding="utf-8")
+            for args in (("init", "-q"), ("add", "README.md", ".claude/guards.json")):
+                subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True, timeout=30)
+            self.assertEqual({p.relative_to(root).as_posix() for p in repo_files(root)},
+                             {"README.md", ".claude/guards.json"})
+
     def test_the_scan_skips_what_git_claude_code_and_python_keep(self):
         kept = {"README.md", "docs/a.md", ".github/workflows/t.yml", ".claude-plugin/p.json", ".gitignore"}
         skipped = {".git/config", ".claude/settings.local.json", "guards/__pycache__/x.pyc",
@@ -223,12 +338,8 @@ class TheRepo(unittest.TestCase):
 
     def test_no_file_names_one_of_ours(self):
         for path in repo_files():
-            try:
-                text = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
-                continue  # not text: an image, say
             with self.subTest(file=str(path.relative_to(ROOT))):
-                self.assertEqual(names_in(text), [])
+                self.assertEqual(findings_in_file(path), [])
 
     def test_no_page_holds_a_link_a_stranger_cannot_open(self):
         for path in pages():
