@@ -330,6 +330,13 @@ class EachPage(unittest.TestCase):
                 self.assertNotIn(install, text)
                 self.assertIn("not in the plugin", text)
 
+    def test_the_one_project_line_installs_this_plugin_at_project_scope(self):
+        """The command run in a clean HOME: it turns the plugin on in that project's
+        .claude/settings.json and nowhere else."""
+        _, install = install_lines()
+        command = "claude plugin" + install.removeprefix("/plugin") + " --scope project"
+        self.assertIn(f"`{command}`", part(page("compose_guard"), "Install with the plugin"))
+
     def test_the_turn_off_part_names_the_plugin_and_the_hook_entry(self):
         for guard in PLUGIN:
             with self.subTest(guard=guard):

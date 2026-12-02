@@ -26,13 +26,14 @@ _Source: `README.md`, "Install"; each guard's page in `docs/`; the Why of the 0.
 
 ## Now
 
-The plugin: this repo is its own marketplace (`.claude-plugin/`), and
-`hooks/hooks.json` wires compose_guard, push_guard and memory_nudge, one
-install command. Each guard has its own page in `docs/`; the README keeps the
-table and the install lines. Next: the maintainers' review of the repo before
-it goes public.
+The review before the repo goes public is done: no secret in a file or a
+commit, no name of ours in a file (`tests/test_public.py` checks the
+shapes), MIT in `LICENSE`, the README and the plugin alike, the install run
+in a clean HOME, and each page read as a stranger. Left to the maintainers:
+the names the commit authors and the issue tracker still hold, and the
+switch to public.
 
-_Source: the issue that adds the plugin; the closed issues and the tags. Done: compose_guard moved here (v0.1.0), the later-line fix (v0.1.1), the rule gaps (v0.2.0), the shell reader and the push guard (v0.3.0), compose_guard reading a flow-style and a JSON `container_name` (v0.3.1), context_guard and claude_tmp (v0.4.0), memory_nudge (v0.5.0)._
+_Source: the review's pull request; the closed issues and the tags. Done: compose_guard moved here (v0.1.0), the later-line fix (v0.1.1), the rule gaps (v0.2.0), the shell reader and the push guard (v0.3.0), compose_guard reading a flow-style and a JSON `container_name` (v0.3.1), context_guard and claude_tmp (v0.4.0), memory_nudge (v0.5.0), the plugin and a page per guard (v0.6.0)._
 
 ## Not doing
 
@@ -59,9 +60,9 @@ No measure or target is written down. What can be counted today:
   context_guard 0.4.0, memory_nudge 0.5.0), and two helpers that are no hook
   (shellparse 0.4.0, claude_tmp 0.4.0). In the plugin: 3, all but
   context_guard.
-- Releases: 7 tags (`v0.1.0`, `v0.1.1`, `v0.2.0` from 2026-11-30; `v0.3.0`
-  to `v0.5.0` from 2026-12-01).
-- Tests: 349, all passing: `python3 -m unittest discover -s tests`.
+- Releases: 8 tags (`v0.1.0`, `v0.1.1`, `v0.2.0` from 2026-11-30; `v0.3.0`
+  to `v0.5.0` from 2026-12-01; `v0.6.0` from 2026-12-02).
+- Tests: 387, all passing: `python3 -m unittest discover -s tests`.
 
 _Source: `README.md`, the guard table; `hooks/hooks.json`; each guard's `__version__`; `git tag`; the test run of 2026-12-02._
 
@@ -69,8 +70,9 @@ _Source: `README.md`, the guard table; `hooks/hooks.json`; each guard's `__versi
 
 1. What number says the pack works? Nothing names a measure, before or after
    the repo goes public (installs, stars, refusals that saved a live stack).
-2. When does the repo go public, and who reviews it first? The README says
-   "private draft"; no date or review step is written down.
+2. When does the repo go public? The review is done (2026-12-02), but the
+   README still says "private draft", and no date is written down. Nor is
+   what comes first for the commit authors and the issue tracker's text.
 3. Who holds the copyright? `LICENSE` names "the buildforge-guards authors",
    which may change before the repo goes public.
 4. Which guards come after the push guard? No list is written down.
