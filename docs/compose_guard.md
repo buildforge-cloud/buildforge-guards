@@ -83,8 +83,11 @@ Requires `python3` (3.9 or newer) on the `PATH`. In Claude Code:
 
 The plugin wires this guard, [`push_guard`](push_guard.md) and
 [`memory_nudge`](memory_nudge.md) together, for you in every project you
-open. To keep it to one project, `claude plugin install --help` lists the
-scopes an install can take. The config below works the same either way.
+open. To keep it to one project, add the marketplace as above, then run
+this in a terminal, in that project's folder:
+`claude plugin install buildforge-guards@buildforge-guards --scope project`.
+It turns the plugin on in that project's `.claude/settings.json` only. The
+config below works the same either way.
 
 If you wired a guard by hand before, delete its hook entry when you
 install the plugin, or it runs twice on each call.

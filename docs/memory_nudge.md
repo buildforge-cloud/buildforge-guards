@@ -181,5 +181,6 @@ The nudge comes as is, with no warranty: see the [licence](../LICENSE).
 - By hand: delete its hook entry from `.claude/settings.json`, or open
   `/hooks` in Claude Code, as for [`compose_guard`](compose_guard.md#turn-it-off).
 
-The denial says how too. To save one memory without the question, put the
-marker line in it.
+The denial says how for a by-hand install: remove its hook entry. With the
+plugin, disable the plugin, as above. To save one memory without the
+question, put the marker line in it.

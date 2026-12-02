@@ -1,7 +1,9 @@
 # buildforge-guards
 
 Claude Code guards: one stdlib Python hook per file in `guards/`, each with its
-own tests. See README.md for what each guard does.
+own tests. Each guard's page, `docs/<guard>.md`, says what it stops and how to
+install, configure and turn it off; the README keeps the table, the install
+lines and a link per page.
 
 - **Tests**: `python3 -m unittest discover -s tests`. Standard library only, for
   the guards and the tests alike: no pytest, no packages, so a stranger can run
@@ -15,6 +17,13 @@ own tests. See README.md for what each guard does.
   test pins this.
 - **Versions**: each guard has a `__version__`. A release is a tag (`v0.1.0`)
   made after the merge, never from a PR.
+- **Plugin**: `.claude-plugin/plugin.json` and `marketplace.json` carry one
+  version, the next tag's, bumped in the PR before the tag: the plugin cache
+  keys on it, so an unbumped release never reaches an installed plugin.
+  `hooks/hooks.json` and `examples/settings.json` wire the same guards, at
+  each page's events and matchers; a new guard goes in `PLUGIN` or
+  `BY_HAND_ONLY` in `tests/test_plugin.py`. context_guard stays out of the
+  plugin.
 - **The shell reader**: `guards/shellparse.py` is not a hook. A guard that
   reads Bash calls imports it from its own folder, as push_guard,
   context_guard and memory_nudge do (memory_nudge to read the files a Bash
@@ -34,11 +43,14 @@ own tests. See README.md for what each guard does.
   no letter or digit, keeps `Deterministic:`, so no config makes the line
   optional. A config the guard cannot use is ignored, so the default rule
   still holds.
-- **README snippets are tested**: the tests run the README's install snippets
-  exactly as written. If you change a snippet, change its test in the same PR.
-  The README's "It allows" and "These are allowed today" lists are tested too:
-  each `docker` or `docker-compose` command they name must be allowed, so a
-  rule change fails until the README says so. push_guard's two lists are
+- **Page snippets are tested**: each guard's tests run its page's install
+  snippet and config example exactly as written; `tests/test_plugin.py` runs
+  each command in `hooks/hooks.json` and `examples/settings.json` as written,
+  in a temp HOME with no `claude` on the PATH. If you change a snippet,
+  change its test in the same PR. compose_guard's "It allows" and "These are
+  allowed today" lists are tested too: each `docker` or `docker-compose`
+  command they name must be allowed, so a rule change fails until the page
+  says so. push_guard's two lists are
   tested the same way, for each `git` or `gh` command they name, and
   context_guard's for each command they name, and memory_nudge's for each
   command, sent as a session's first write. Each guard's "allowed today"
