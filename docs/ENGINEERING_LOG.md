@@ -232,3 +232,44 @@ that fail or flood. The decisions the code does not say:
 - `strategy/STRATEGY.md`: plugin files leave Not doing, the plugin is Now,
   context_guard in the plugin is Not doing, Measure counts updated.
 - `changes.d/17.md` folded into CLAUDE.md.
+
+## 2026-12-02 -- the review before the repo goes public (#21)
+
+- Secrets: gitleaks 8.30.1 over every commit on every ref (45; the 32 that
+  add lines) and over the files: no leaks. The repo has no secret scan of its
+  own.
+- Names: a scan of every file, and of the history's added lines, commit
+  messages and author lines, for e-mail addresses, IP addresses, home
+  folders, other repos, the maintainers' roles and ticket numbers. Files:
+  none. History: a personal e-mail address and a full name as the author of
+  every commit; a few commit messages, and a fragment since folded, that name
+  the maintainers' roles or another repo of theirs. The issues and pull
+  requests, which go public with the repo, name ours too. Listed for the
+  maintainers, not rewritten.
+- `tests/test_public.py`: every file git tracks holds no shape of a name of
+  ours, and each page holds no issue link, no link off this repo and no link
+  that does not open (inline, with a title, or by reference; anchors as
+  GitHub makes them). It lists shapes, never names, so it publishes none. A
+  file is read as UTF-8, or UTF-16 or UTF-32 with its byte order mark; any
+  other file but an image or a PDF is a finding, never a pass. With no git
+  (an archive), it walks the folder. Each rule is a pair: the shape it
+  finds, and the nearest text it leaves alone (`echo x#1` in a context_guard
+  test made the ticket rule ask for two characters before the `#`). Seen red
+  against stubs; 31 hand mutations, each killed by a test named from the
+  output.
+- Licence: MIT in `LICENSE`, the README and `plugin.json`; the holder "The
+  buildforge-guards authors" in `LICENSE`, `plugin.json` and
+  `marketplace.json`, as a test already pins.
+- Install, in a clean HOME (`env -i`, a temp HOME, no Claude Code config):
+  `claude plugin marketplace add` from GitHub fails while the repo is
+  private, since HTTPS needs a credential the clean HOME does not hold. From
+  a copy of the same commit, add, install, list, disable and uninstall work,
+  and the installed hooks deny `docker compose up`, `git push origin main`
+  and a session's first memory write. `--scope project` turns the plugin on
+  in that project's `.claude/settings.json` only.
+- Pages: compose_guard's one-project line is now that command, tested;
+  memory_nudge's "Turn it off" says the denial's way (remove the hook entry)
+  is the by-hand one.
+- `strategy/STRATEGY.md`: Now and open question 2 say the review is done and
+  what is left; Measure counts 8 tags and 387 tests. `changes.d/19.md`
+  folded into CLAUDE.md.
