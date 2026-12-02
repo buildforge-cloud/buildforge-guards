@@ -192,3 +192,43 @@ that fail or flood. The decisions the code does not say:
   files, project or user level, each run as written), config, the log and
   how to turn it off. Its "It allows" and "allowed today" lists go through
   the hook, and `GAPS` in `tests/test_memory_nudge.py` names each gap.
+
+## 2026-12-02 -- the plugin, and a page per guard (#19)
+
+- The repo is its own Claude Code marketplace: `.claude-plugin/plugin.json`
+  (name, version 0.6.0, description, author as LICENSE names it, licence,
+  repository) and `.claude-plugin/marketplace.json` (one entry, this plugin,
+  source `./`, the same version). `/plugin marketplace add` and `/plugin
+  install buildforge-guards@buildforge-guards` are the install lines.
+- `hooks/hooks.json` wires compose_guard, push_guard and memory_nudge as
+  `PreToolUse` hooks at the events and matchers of each page's copy-in
+  snippet, each `python3 "${CLAUDE_PLUGIN_ROOT}/guards/<name>.py" || true`
+  with a 10 s timeout. The quotes keep a plugin root with a space working;
+  `|| true` keeps a missing file from blocking every call (python3 exits 2).
+  `examples/settings.json` is the same three for a copy-in.
+- context_guard is not in the plugin (issue comment, question 1): in a
+  session that writes its own code it refuses every Write and Edit, and a
+  plugin's hooks cannot be turned off one at a time. Its page says to install
+  it by hand.
+- `tests/test_plugin.py`, stdlib only: the JSON files parse and agree, every
+  command names a guard file that exists, the plugin and the example wire the
+  same guards as each page. Each hooks.json command runs through bash with
+  `CLAUDE_PLUGIN_ROOT` at a copy of the repo under a path with a space, a temp
+  HOME and project, and a PATH that holds `python3` alone (no `claude`): a
+  refused call is refused, a fine one passes, a broken stdin passes with the
+  stderr each guard promises (none for the Bash guards, one line for the
+  nudge), and a guard missing from the plugin blocks nothing. Seen red with
+  no plugin files, then with a hooks.json naming a missing guard; 20 hand
+  mutations, each killed by a test named from the output. The README, the
+  pages and the JSON files are checked for a ticket number of ours.
+- `docs/<guard>.md` for each of the four: what it stops, install with the
+  plugin and by hand, configure, fails open, turn off, "as is". The text
+  moved out of the README, which keeps the table (each name links its page),
+  the install lines and the tests. Each guard's README tests now read its
+  page; their assertions are unchanged.
+- `claude plugin validate` (read-only: it installs nothing) accepts the
+  plugin and the marketplace; its only warnings left are the repo-root
+  CLAUDE.md, which a plugin does not load, and no icon.
+- `strategy/STRATEGY.md`: plugin files leave Not doing, the plugin is Now,
+  context_guard in the plugin is Not doing, Measure counts updated.
+- `changes.d/17.md` folded into CLAUDE.md.
