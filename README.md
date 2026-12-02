@@ -35,7 +35,8 @@ With the plugin, in Claude Code:
 It wires `compose_guard`, `push_guard` and `memory_nudge`, for you in every
 project you open. `context_guard` is not in it: in a session that writes its
 own code it refuses every `Write` and `Edit`, so it is installed by hand, in
-the project that wants it.
+the project that wants it. If you wired a guard by hand before, delete its hook entry when you
+install the plugin, or it runs twice on each call.
 
 By hand: copy the guard files to `.claude/hooks/` in your project, with
 `shellparse.py` beside them, and their hook entries from

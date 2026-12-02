@@ -83,13 +83,16 @@ Requires `python3` (3.9 or newer) on the `PATH`. In Claude Code:
 
 The plugin wires this guard, [`push_guard`](push_guard.md) and
 [`memory_nudge`](memory_nudge.md) together, for you in every project you
-open. From a shell in one project, `claude plugin install
-buildforge-guards@buildforge-guards --scope project` turns it on in that
-project instead. The config below works the same either way.
+open. To keep it to one project, `claude plugin install --help` lists the
+scopes an install can take. The config below works the same either way.
+
+If you wired a guard by hand before, delete its hook entry when you
+install the plugin, or it runs twice on each call.
 
 ## Install by hand
 
-Requires `python3` (3.8 or newer). No packages.
+Requires `python3` (3.8 or newer) for this guard alone. No packages. The
+other guards, and so the plugin and `examples/settings.json`, need 3.9.
 
 1. Copy [`guards/compose_guard.py`](../guards/compose_guard.py) to
    `.claude/hooks/compose_guard.py` in your project.
@@ -168,8 +171,9 @@ It never blocks work because of its own trouble. If the input cannot be read,
 or anything goes wrong inside the guard, the command is allowed. So is a
 command nested more than 8 `bash -c` or `eval` strings deep.
 
-Each hook command, the plugin's too, ends in `|| true`: a guard file that is
-gone makes `python3` exit 2, which Claude Code reads as "block this call".
+Each hook command, the plugin's too, ends in `|| true`, so a guard file that
+is gone lets every call through. Without it, `python3` exits 2 on a missing
+file, which Claude Code reads as "block this call".
 
 The guard comes as is, with no warranty: see the [licence](../LICENSE).
 

@@ -80,9 +80,11 @@ Requires `python3` (3.9 or newer) on the `PATH`. In Claude Code:
 
 The plugin wires this nudge, [`compose_guard`](compose_guard.md) and
 [`push_guard`](push_guard.md) together, with `shellparse.py` beside them, for
-you in every project you open. [`compose_guard`'s
-page](compose_guard.md#install-with-the-plugin) says how to turn it on in one
-project instead.
+you in every project you open, as [`compose_guard`'s
+page](compose_guard.md#install-with-the-plugin) says.
+
+If you wired a guard by hand before, delete its hook entry when you
+install the plugin, or it runs twice on each call.
 
 ## Install by hand
 

@@ -160,9 +160,17 @@ class TheWiring(unittest.TestCase):
                     self.assertGreater(hook.get("timeout", 0), 0, "the harness needs a timeout to stop a stuck hook")
 
     def test_the_plugin_runs_each_guard_from_its_own_root(self):
-        for guard, entries in wiring(load(HOOKS_JSON)).items():
-            with self.subTest(guard=guard):
-                self.assertIn("${CLAUDE_PLUGIN_ROOT}/guards/", entries[0][2]["command"])
+        """Every file each plugin command names lies in the plugin's own guards/ folder."""
+        settings = load(HOOKS_JSON)
+        for groups in settings.get("hooks", {}).values():
+            for group in groups:
+                for hook in group.get("hooks", []):
+                    command = hook.get("command", "")
+                    with self.subTest(command=command):
+                        paths = re.findall(r"[^\s\"']*\.py\b", command)
+                        self.assertTrue(paths, "the command runs no .py file")
+                        for path in paths:
+                            self.assertRegex(path, r"^\$\{CLAUDE_PLUGIN_ROOT\}/guards/\w+\.py$")
 
 
 class ACleanMachine(unittest.TestCase):
@@ -335,9 +343,11 @@ class EachPage(unittest.TestCase):
                 self.assertIn("as is", page(guard))
 
     def test_no_page_names_a_ticket_of_ours(self):
-        for guard in PLUGIN + BY_HAND_ONLY:
-            with self.subTest(guard=guard):
-                self.assertIsNone(re.search(r"\b[\w-]+#\d+|\bdecision \d+|\bcard \d+", page(guard)))
+        files = [DOCS / f"{guard}.md" for guard in PLUGIN + BY_HAND_ONLY]
+        for path in (*files, README, PLUGIN_JSON, MARKETPLACE_JSON, HOOKS_JSON, EXAMPLE_JSON):
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                text = path.read_text(encoding="utf-8")
+                self.assertIsNone(re.search(r"\b[\w-]+#\d+|\bdecision \d+|\bcard \d+", text))
 
 
 if __name__ == "__main__":
