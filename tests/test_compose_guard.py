@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "guards" / "compose_guard.py"
-README = ROOT / "README.md"
+PAGE = ROOT / "docs" / "compose_guard.md"
 
 sys.path.insert(0, str(GUARD.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # support.py
@@ -737,26 +737,26 @@ class WhereTheConfigIsRead(InAProject):
                            process_cwd=self.elsewhere, project_env=False)
 
 
-def readme_blocks(language: str) -> list[str]:
-    text = README.read_text(encoding="utf-8")
+def page_blocks(language: str) -> list[str]:
+    text = PAGE.read_text(encoding="utf-8")
     return re.findall(rf"```{language}\n(.*?)```", text, re.DOTALL)
 
 
-class TheReadme(InAProject):
-    """⚠️ The README is how a stranger installs this, so its snippets are run
+class ThePage(InAProject):
+    """⚠️ The guard's page is how a stranger installs it by hand, so its snippets are run
     here as written: an install line that does not work is a guard that
     guards nothing, and nothing else fails to say so."""
 
     def hook_entry(self) -> tuple[str, dict]:
-        for block in readme_blocks("json"):
+        for block in page_blocks("json"):
             data = json.loads(block)
             for group in data.get("hooks", {}).get("PreToolUse", []):
                 for hook in group.get("hooks", []):
                     if "compose_guard.py" in hook.get("command", ""):
                         return group.get("matcher", ""), hook
-        self.fail("README.md has no ```json block with a PreToolUse hook running compose_guard.py")
+        self.fail("docs/compose_guard.md has no ```json block with a PreToolUse hook running compose_guard.py")
 
-    def install_as_the_readme_says(self) -> None:
+    def install_as_the_page_says(self) -> None:
         target = self.project / ".claude" / "hooks" / "compose_guard.py"
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(GUARD, target)
@@ -776,7 +776,7 @@ class TheReadme(InAProject):
         self.assertGreater(hook.get("timeout", 0), 0, "the harness needs a timeout to stop a stuck hook")
 
     def test_the_hook_entry_pasted_as_written_denies(self):
-        self.install_as_the_readme_says()
+        self.install_as_the_page_says()
         answer = answer_of(self.run_entry("docker compose up -d"))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
         self.assertIsNone(answer_of(self.run_entry("docker compose ps")))
@@ -790,20 +790,20 @@ class TheReadme(InAProject):
     def test_each_docker_command_it_says_it_allows_is_allowed(self):
         """⚠️ Both lists are claims about the code: what it allows on purpose,
         and what it does not catch yet. Each docker command either names must
-        be allowed, so a change to the rule fails here until the README says so."""
-        text = README.read_text(encoding="utf-8")
+        be allowed, so a change to the rule fails here until the page says so."""
+        text = PAGE.read_text(encoding="utf-8")
         for intro in ("It allows:", "These are allowed today:"):
             listing = text.split(intro + "\n", 1)[1].lstrip("\n").split("\n\n", 1)[0]
             spans = [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", listing)]
             commands = [span for span in spans if span.split()[:1] in (["docker"], ["docker-compose"])]
-            self.assertTrue(commands, f"the README lists no docker command after {intro!r}")
+            self.assertTrue(commands, f"the page lists no docker command after {intro!r}")
             for command in commands:
                 with self.subTest(command=command):
-                    self.assertIsNone(verdict(command), f"the README says {command!r} is allowed; it is denied")
+                    self.assertIsNone(verdict(command), f"the page says {command!r} is allowed; it is denied")
 
     def test_the_config_example_is_one_the_guard_reads(self):
-        examples = [block for block in readme_blocks("json") if '"compose_guard"' in block]
-        self.assertEqual(len(examples), 1, "README.md should hold one guards.json example")
+        examples = [block for block in page_blocks("json") if '"compose_guard"' in block]
+        self.assertEqual(len(examples), 1, "docs/compose_guard.md should hold one guards.json example")
         self.write_config(examples[0])
         files = json.loads(examples[0])["compose_guard"]["protected_compose_files"]
         self.assertTrue(files, "the example lists no protected compose file")

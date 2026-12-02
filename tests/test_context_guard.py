@@ -33,7 +33,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "guards" / "context_guard.py"
-README = ROOT / "README.md"
+PAGE = ROOT / "docs" / "context_guard.md"
 
 sys.path.insert(0, str(GUARD.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # support.py
@@ -1271,16 +1271,12 @@ class TheModule(unittest.TestCase):
 
 
 def context_guard_section() -> str:
-    """The README's context_guard section, up to the next `## ` heading."""
-    text = README.read_text(encoding="utf-8")
-    parts = text.split("\n## context_guard\n", 1)
-    if len(parts) < 2:
-        raise AssertionError("README.md has no `## context_guard` section")
-    return parts[1].split("\n## ", 1)[0]
+    """The guard's page, which holds what the README's context_guard section held."""
+    return PAGE.read_text(encoding="utf-8")
 
 
 def listing(section: str, intro: str) -> str:
-    """The list after `intro` in a README section, up to its first blank line after it."""
+    """The list after `intro` on the page, up to its first blank line after it."""
     if intro + "\n" not in section:
         raise AssertionError(f"the section has no {intro!r} list")
     return section.split(intro + "\n", 1)[1].lstrip("\n").split("\n\n", 1)[0]
@@ -1298,7 +1294,7 @@ def blocks(text: str, language: str) -> list[str]:
 
 TOOLS = ("Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit")
 
-# Each known limit the review of the move found: (what the README's "These are allowed
+# Each known limit the review of the move found: (what the page's "These are allowed
 # today" says, a call that shows it, allowed today; None for one no Bash call shows). The
 # folder holds app.py (120 lines).
 GAPS = {
@@ -1315,8 +1311,8 @@ GAPS = {
 }
 
 
-class TheReadme(InAFolder):
-    """⚠️ The README is how a stranger installs this, so its snippets are run here
+class ThePage(InAFolder):
+    """⚠️ The guard's page is how a stranger installs it by hand, so its snippets are run here
     as written, and each command its lists name is answered as the list says.
     The folder holds the files those commands name."""
 
@@ -1336,12 +1332,12 @@ class TheReadme(InAFolder):
                 for hook in group.get("hooks", []):
                     if "context_guard.py" in hook.get("command", ""):
                         return group.get("matcher", ""), hook
-        self.fail("README.md's context_guard section has no ```json block with a PreToolUse hook running "
+        self.fail("docs/context_guard.md has no ```json block with a PreToolUse hook running "
                   "context_guard.py")
 
-    def install_as_the_readme_says(self) -> None:
+    def install_as_the_page_says(self) -> None:
         """Copy each guards/ file the install steps name into .claude/hooks/."""
-        steps = context_guard_section().split("### Install by hand", 1)[1].split("\n### ", 1)[0]
+        steps = context_guard_section().split("\n## Install by hand\n", 1)[1].split("\n## ", 1)[0]
         named = sorted(set(re.findall(r"`guards/([\w.]+\.py)`", steps)))
         self.assertEqual(named, ["context_guard.py", "shellparse.py"])
         target = self.project / ".claude" / "hooks"
@@ -1365,7 +1361,7 @@ class TheReadme(InAFolder):
         self.assertGreater(hook.get("timeout", 0), 0, "the harness needs a timeout to stop a stuck hook")
 
     def test_the_hook_entry_pasted_as_written_refuses(self):
-        self.install_as_the_readme_says()
+        self.install_as_the_page_says()
         answer = answer_of(self.run_entry("gh pr diff 5"))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
         self.assertIsNone(answer_of(self.run_entry("gh pr diff 5 --name-only")))
@@ -1378,11 +1374,11 @@ class TheReadme(InAFolder):
 
     def test_each_command_it_says_it_allows_is_allowed(self):
         """⚠️ Both lists are claims about the code: what it allows on purpose, and
-        what it does not catch yet. A change to a rule fails here until the README says so."""
+        what it does not catch yet. A change to a rule fails here until the page says so."""
         section = context_guard_section()
         for intro in ("It allows:", "These are allowed today:"):
             commands = commands_in(listing(section, intro))
-            self.assertTrue(commands, f"the README lists no command after {intro!r}")
+            self.assertTrue(commands, f"the page lists no command after {intro!r}")
             for command in commands:
                 with self.subTest(intro=intro, command=command):
                     self.assertPasses("Bash", {"command": command})
@@ -1422,14 +1418,14 @@ class TheReadme(InAFolder):
     def test_each_known_limit_of_the_review_is_named_and_allowed_through_the_hook(self):
         """⚠️ What the review of the move found the guard misses, the guard it was moved from
         too. Each must be named before the repo goes public, and each is still allowed: a fix
-        fails here until the README drops it. Through main(), as the harness runs it."""
+        fails here until the page drops it. Through main(), as the harness runs it."""
         named = " ".join(listing(context_guard_section(), "These are allowed today:").split())
         for phrase, command in GAPS.items():
             with self.subTest(phrase=phrase):
-                self.assertIn(phrase, named, "the README's list does not name this gap")
+                self.assertIn(phrase, named, "the page's list does not name this gap")
                 if command is not None:
                     out, _ = self.run_main(self.hook("Bash", {"command": command}))
-                    self.assertEqual(out, "", f"{command!r} is refused: drop it from the README's list")
+                    self.assertEqual(out, "", f"{command!r} is refused: drop it from the page's list")
 
 
 if __name__ == "__main__":

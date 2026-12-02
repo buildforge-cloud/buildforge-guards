@@ -1,0 +1,10 @@
+{
+  "name": "buildforge-guards",
+  "version": "0.6.0",
+  "description": "Claude Code guards: hooks that refuse a docker compose call that would recreate live containers, a git push to main, and the first save of a memory a gate in code could replace. Standard-library Python, each guard fails open.",
+  "author": {
+    "name": "The buildforge-guards authors"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/buildforge-cloud/buildforge-guards"
+}

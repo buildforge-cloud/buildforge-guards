@@ -16,8 +16,9 @@ own tests. See README.md for what each guard does.
 - **Versions**: each guard has a `__version__`. A release is a tag (`v0.1.0`)
   made after the merge, never from a PR.
 - **The shell reader**: `guards/shellparse.py` is not a hook. A guard that
-  reads Bash calls imports it from its own folder, as push_guard does, so the
-  README's install steps name both files. Copied without it, such a guard
+  reads Bash calls imports it from its own folder, as push_guard,
+  context_guard and memory_nudge do (memory_nudge to read the files a Bash
+  call writes), so each one's install steps name both files. Copied without it, such a guard
   allows every call and says why on stderr. It also holds git's own options
   (`GIT_TAKES`, `git_verb()`): one table for every guard that reads git, never
   a copy in a guard. `guards/claude_tmp.py` is no hook either: it gives Claude
@@ -28,17 +29,22 @@ own tests. See README.md for what each guard does.
   command and never blocks it. A config (`.claude/guards.json`, one section
   per guard) can only add refusals: a raised limit counts as a value the
   guard cannot use, and a folder exemption comes only from code that calls
-  the guard (`refusal()` arguments), never from the config. A config the
-  guard cannot use is ignored, so the default rule still holds.
+  the guard (`refusal()` arguments), never from the config. memory_nudge's
+  section sets only its marker's words; a marker that is no string, or has
+  no letter or digit, keeps `Deterministic:`, so no config makes the line
+  optional. A config the guard cannot use is ignored, so the default rule
+  still holds.
 - **README snippets are tested**: the tests run the README's install snippets
   exactly as written. If you change a snippet, change its test in the same PR.
   The README's "It allows" and "These are allowed today" lists are tested too:
   each `docker` or `docker-compose` command they name must be allowed, so a
   rule change fails until the README says so. push_guard's two lists are
   tested the same way, for each `git` or `gh` command they name, and
-  context_guard's for each command they name. Each guard's "allowed today"
+  context_guard's for each command they name, and memory_nudge's for each
+  command, sent as a session's first write. Each guard's "allowed today"
   list names every gap in `GAPS` in its test file (`test_push_guard.py`,
-  `test_context_guard.py`), and each gap's call is sent through the hook.
+  `test_context_guard.py`, `test_memory_nudge.py`), and each gap's call is
+  sent through the hook.
 - **Strategy**: `strategy/STRATEGY.md`, six parts (Goal, Users, Now, Not
   doing, Measure, Open questions), at most 80 lines, each part with a
   `_Source:_` line. Read its Goal and Not doing before new work.

@@ -19,17 +19,20 @@ _Source: `README.md`, the opening and the guard table; `CLAUDE.md`; the Why of t
 - The maintainers' own repos and agent sessions, which pin a guard file at a
   tag and take each release by version.
 - The agent itself: a denial tells it why, and the scoped command that works.
-- Later, other Claude Code users, who install a guard by hand from the
-  README. None yet: the repo is a private draft.
+- Later, other Claude Code users, who install the plugin, or a guard by
+  hand from its page in `docs/`. None yet: the repo is a private draft.
 
-_Source: `README.md`, "Install by hand" and "What it stops"; the Why of the 0.1.1 issue._
+_Source: `README.md`, "Install"; each guard's page in `docs/`; the Why of the 0.1.1 issue._
 
 ## Now
 
-Nothing open. The next step is one of the open questions below: which guard
-comes next.
+The plugin: this repo is its own marketplace (`.claude-plugin/`), and
+`hooks/hooks.json` wires compose_guard, push_guard and memory_nudge, one
+install command. Each guard has its own page in `docs/`; the README keeps the
+table and the install lines. Next: the maintainers' review of the repo before
+it goes public.
 
-_Source: the closed issues and the tags. Done: compose_guard moved here (v0.1.0), the later-line fix (v0.1.1), the rule gaps (v0.2.0), the shell reader and the push guard (v0.3.0), compose_guard reading a flow-style and a JSON `container_name` (compose_guard 0.3.1, not yet tagged)._
+_Source: the issue that adds the plugin; the closed issues and the tags. Done: compose_guard moved here (v0.1.0), the later-line fix (v0.1.1), the rule gaps (v0.2.0), the shell reader and the push guard (v0.3.0), compose_guard reading a flow-style and a JSON `container_name` (v0.3.1), context_guard and claude_tmp (v0.4.0), memory_nudge (v0.5.0)._
 
 ## Not doing
 
@@ -42,21 +45,25 @@ _Source: the closed issues and the tags. Done: compose_guard moved here (v0.1.0)
 - A self-hosted runner: CI runs on GitHub's `ubuntu-latest` only, and a test
   pins it.
 - A release from a pull request: tags are made after the merge.
-- Plugin files, for now.
+- context_guard in the plugin: in a session that writes its own code it
+  refuses every Write and Edit, and a plugin's hooks cannot be turned off one
+  at a time. It stays a by-hand install.
 
-_Source: `CLAUDE.md`; `README.md`, "Configure"; `.github/workflows/test.yml`; the Not doing of the issue that moved compose_guard here._
+_Source: `CLAUDE.md`; each guard's page, "Configure"; `.github/workflows/test.yml`; the Not doing of the issue that moved compose_guard here; `docs/context_guard.md`, "Install with the plugin"._
 
 ## Measure
 
 No measure or target is written down. What can be counted today:
 
-- Guards in the pack: 2 (compose_guard 0.3.1, push_guard 0.3.0), and the
-  shell reader push_guard imports (shellparse 0.3.0).
-- Releases: 4 tags (`v0.1.0`, `v0.1.1`, `v0.2.0` from 2026-11-30, `v0.3.0`
-  from 2026-12-01).
-- Tests: 123, all passing: `python3 -m unittest discover -s tests`.
+- Guards in the pack: 4 (compose_guard 0.3.1, push_guard 0.3.1,
+  context_guard 0.4.0, memory_nudge 0.5.0), and two helpers that are no hook
+  (shellparse 0.4.0, claude_tmp 0.4.0). In the plugin: 3, all but
+  context_guard.
+- Releases: 7 tags (`v0.1.0`, `v0.1.1`, `v0.2.0` from 2026-11-30; `v0.3.0`
+  to `v0.5.0` from 2026-12-01).
+- Tests: 349, all passing: `python3 -m unittest discover -s tests`.
 
-_Source: `README.md`, the guard table; each guard's `__version__`; `git tag`; the test run of 2026-12-01._
+_Source: `README.md`, the guard table; `hooks/hooks.json`; each guard's `__version__`; `git tag`; the test run of 2026-12-02._
 
 ## Open questions
 
