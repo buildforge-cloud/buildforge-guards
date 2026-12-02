@@ -29,7 +29,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "guards" / "push_guard.py"
-README = ROOT / "README.md"
+PAGE = ROOT / "docs" / "push_guard.md"
 
 sys.path.insert(0, str(GUARD.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # support.py
@@ -361,7 +361,7 @@ class TheModule(unittest.TestCase):
         self.assertNotIn("GIT_TAKES", vars(push_guard), "the table of git's options lives in shellparse.py only")
 
 
-# Each gap the review of the move into the pack found: (what the README's
+# Each gap the review of the move into the pack found: (what the page's
 # "These are allowed today" says, a call that shows it). Each call pushes to
 # main, or merges, and is allowed today.
 MUTATION = "-f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'"
@@ -387,20 +387,16 @@ GAPS = {
 
 
 def push_guard_section() -> str:
-    """The README's push_guard section, up to the next `## ` heading."""
-    text = README.read_text(encoding="utf-8")
-    parts = text.split("\n## push_guard\n", 1)
-    if len(parts) < 2:
-        raise AssertionError("README.md has no `## push_guard` section")
-    return parts[1].split("\n## ", 1)[0]
+    """The guard's page, which holds what the README's push_guard section held."""
+    return PAGE.read_text(encoding="utf-8")
 
 
 def blocks(text: str, language: str) -> list[str]:
     return re.findall(rf"```{language}\n(.*?)```", text, re.DOTALL)
 
 
-class TheReadme(InAProject):
-    """⚠️ The README is how a stranger installs this, so its snippets are run
+class ThePage(InAProject):
+    """⚠️ The guard's page is how a stranger installs it by hand, so its snippets are run
     here as written: an install line that does not work is a guard that
     guards nothing, and nothing else fails to say so."""
 
@@ -411,11 +407,11 @@ class TheReadme(InAProject):
                 for hook in group.get("hooks", []):
                     if "push_guard.py" in hook.get("command", ""):
                         return group.get("matcher", ""), hook
-        self.fail("README.md's push_guard section has no ```json block with a PreToolUse hook running push_guard.py")
+        self.fail("docs/push_guard.md has no ```json block with a PreToolUse hook running push_guard.py")
 
-    def install_as_the_readme_says(self) -> None:
+    def install_as_the_page_says(self) -> None:
         """Copy each guards/ file the install steps name into .claude/hooks/."""
-        steps = push_guard_section().split("### Install by hand", 1)[1].split("\n### ", 1)[0]
+        steps = push_guard_section().split("\n## Install by hand\n", 1)[1].split("\n## ", 1)[0]
         named = sorted(set(re.findall(r"`guards/([\w.]+\.py)`", steps)))
         self.assertIn("push_guard.py", named, "the install steps name no guards/push_guard.py")
         target = self.project / ".claude" / "hooks"
@@ -438,7 +434,7 @@ class TheReadme(InAProject):
         self.assertGreater(hook.get("timeout", 0), 0, "the harness needs a timeout to stop a stuck hook")
 
     def test_the_hook_entry_pasted_as_written_denies(self):
-        self.install_as_the_readme_says()
+        self.install_as_the_page_says()
         answer = answer_of(self.run_entry("git push origin main"))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
         self.assertIsNone(answer_of(self.run_entry("git push -u origin issue-42")))
@@ -452,34 +448,34 @@ class TheReadme(InAProject):
     def test_each_git_or_gh_command_it_says_it_allows_is_allowed(self):
         """⚠️ Both lists are claims about the code: what it allows on purpose,
         and what it does not catch yet. Each git or gh command either names must
-        be allowed, so a change to the rule fails here until the README says so."""
+        be allowed, so a change to the rule fails here until the page says so."""
         section = push_guard_section()
         for intro in ("It allows:", "These are allowed today:"):
             self.assertIn(intro + "\n", section, f"the push_guard section has no {intro!r} list")
             listing = section.split(intro + "\n", 1)[1].lstrip("\n").split("\n\n", 1)[0]
             spans = [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", listing)]
             commands = [span for span in spans if span.split()[:1] in (["git"], ["gh"])]
-            self.assertTrue(commands, f"the README lists no git or gh command after {intro!r}")
+            self.assertTrue(commands, f"the page lists no git or gh command after {intro!r}")
             for command in commands:
                 with self.subTest(command=command):
-                    self.assertIsNone(refusal(command), f"the README says {command!r} is allowed; it is refused")
+                    self.assertIsNone(refusal(command), f"the page says {command!r} is allowed; it is refused")
 
     def test_each_gap_it_names_is_allowed_through_the_hook(self):
         """⚠️ Each gap the review of the move into the pack found must be named
         before the repo goes public, and each is still allowed: a fix fails
-        here until the README drops it. Through main(), whose first look at a
+        here until the page drops it. Through main(), whose first look at a
         call is where some of them slip by."""
         section = push_guard_section()
         intro = "These are allowed today:\n"
         named = " ".join(section.split(intro, 1)[1].lstrip("\n").split("\n\n", 1)[0].split())
         for phrase, command in GAPS.items():
             with self.subTest(phrase=phrase, command=command):
-                self.assertIn(phrase, named, "the README's list does not name this gap")
+                self.assertIn(phrase, named, "the page's list does not name this gap")
                 stdin = io.StringIO(json.dumps({"tool_input": {"command": command}}))
                 stdout = io.StringIO()
                 with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.project)}):
                     self.assertEqual(push_guard.main(stdin, stdout, io.StringIO()), 0)
-                self.assertEqual(stdout.getvalue(), "", f"{command!r} is refused: drop it from the README's list")
+                self.assertEqual(stdout.getvalue(), "", f"{command!r} is refused: drop it from the page's list")
 
     def test_the_config_example_is_one_the_guard_reads(self):
         examples = [block for block in blocks(push_guard_section(), "json") if '"push_guard"' in block]

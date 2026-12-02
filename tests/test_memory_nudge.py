@@ -32,6 +32,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "guards" / "memory_nudge.py"
 README = ROOT / "README.md"
+PAGE = ROOT / "docs" / "memory_nudge.md"
 
 sys.path.insert(0, str(GUARD.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # support.py
@@ -585,20 +586,16 @@ class TheModule(unittest.TestCase):
         self.assertIsNone(re.search(r"\[r:|\b[\w-]+#\d+", text))
 
 
-# ---- the README
+# ---- the README and the page
 
 
 def section() -> str:
-    """The README's memory_nudge section, up to the next `## ` heading."""
-    text = README.read_text(encoding="utf-8")
-    parts = text.split("\n## memory_nudge\n", 1)
-    if len(parts) < 2:
-        raise AssertionError("README.md has no `## memory_nudge` section")
-    return parts[1].split("\n## ", 1)[0]
+    """The guard's page, which holds what the README's memory_nudge section held."""
+    return PAGE.read_text(encoding="utf-8")
 
 
 def listing(text: str, intro: str) -> str:
-    """The list after `intro` in a README section, up to its first blank line after it."""
+    """The list after `intro` on the page, up to its first blank line after it."""
     if intro + "\n" not in text:
         raise AssertionError(f"the section has no {intro!r} list")
     return text.split(intro + "\n", 1)[1].lstrip("\n").split("\n\n", 1)[0]
@@ -614,7 +611,7 @@ def blocks(text: str, language: str) -> list[str]:
     return re.findall(rf"```{language}\n(.*?)```", text, re.DOTALL)
 
 
-# Each gap the README's "These are allowed today" names: (its phrase, a call that shows it,
+# Each gap the page's "These are allowed today" names: (its phrase, a call that shows it,
 # allowed today as the first write of a session; None for one no single call shows).
 GAPS = {
     "`cp draft.md ~/.claude/projects/p/memory/a.md`":
@@ -636,13 +633,13 @@ GAPS = {
 }
 
 
-class TheReadme(Nudged):
-    """⚠️ The README is how a stranger installs this, so its snippets are run here
+class ThePage(Nudged):
+    """⚠️ The guard's page is how a stranger installs it by hand, so its snippets are run here
     as written, and each command its lists name is answered as the list says."""
 
     def test_the_table_names_it(self):
         table = README.read_text(encoding="utf-8").split("\n\n## ", 1)[0]
-        self.assertIn("| [`memory_nudge`](guards/memory_nudge.py) |", table)
+        self.assertIn("| [`memory_nudge`](docs/memory_nudge.md) |", table)
 
     def hook_entry(self) -> tuple[str, dict]:
         for block in blocks(section(), "json"):
@@ -651,12 +648,12 @@ class TheReadme(Nudged):
                 for hook in group.get("hooks", []):
                     if "memory_nudge.py" in hook.get("command", ""):
                         return group.get("matcher", ""), hook
-        self.fail("README.md's memory_nudge section has no ```json block with a PreToolUse hook running "
+        self.fail("docs/memory_nudge.md has no ```json block with a PreToolUse hook running "
                   "memory_nudge.py")
 
-    def install_as_the_readme_says(self) -> None:
+    def install_as_the_page_says(self) -> None:
         """Copy each guards/ file the install steps name into the project's .claude/hooks/."""
-        steps = section().split("### Install by hand", 1)[1].split("\n### ", 1)[0]
+        steps = section().split("\n## Install by hand\n", 1)[1].split("\n## ", 1)[0]
         named = sorted(set(re.findall(r"`guards/([\w.]+\.py)`", steps)))
         self.assertEqual(named, ["memory_nudge.py", "shellparse.py"])
         target = self.project / ".claude" / "hooks"
@@ -681,21 +678,21 @@ class TheReadme(Nudged):
         self.assertGreater(hook.get("timeout", 0), 0, "the harness needs a timeout to stop a stuck hook")
 
     def test_pair_the_hook_entry_pasted_as_written_denies_once(self):
-        self.install_as_the_readme_says()
+        self.install_as_the_page_says()
         payload = self.payload("Write", {"file_path": str(self.memory / "lesson.md"), "content": "x"})
         answer = answer_of(self.run_entry(payload))
         self.assertEqual(answer and answer["permissionDecision"], "deny")
         self.assertIsNone(answer_of(self.run_entry(payload)))
 
     def test_pair_the_user_level_command_runs_as_written(self):
-        """The README's command for every project at once, from ~/.claude/hooks/."""
-        steps = section().split("### Install by hand", 1)[1].split("\n### ", 1)[0]
+        """The page's command for every project at once, from ~/.claude/hooks/."""
+        steps = section().split("\n## Install by hand\n", 1)[1].split("\n## ", 1)[0]
         commands = [" ".join(span.split()) for span in re.findall(r"`([^`]*~/\.claude/hooks/memory_nudge\.py[^`]*)`",
                                                                    steps)]
         self.assertEqual(len(commands), 1, f"one user-level command, got {commands}")
         target = self.home / ".claude" / "hooks"
         target.mkdir(parents=True)
-        self.install_as_the_readme_says()
+        self.install_as_the_page_says()
         for name in ("memory_nudge.py", "shellparse.py"):
             shutil.copy(self.project / ".claude" / "hooks" / name, target / name)
         env = {key: value for key, value in os.environ.items() if key not in UNSET}
@@ -717,7 +714,7 @@ class TheReadme(Nudged):
         does not catch yet. Each as the first write of a session of its own."""
         for intro in ("It allows:", "These are allowed today:"):
             commands = commands_in(listing(section(), intro))
-            self.assertTrue(commands, f"the README lists no command after {intro!r}")
+            self.assertTrue(commands, f"the page lists no command after {intro!r}")
             for command in commands:
                 with self.subTest(intro=intro, command=command):
                     self.assertPassed(self.bash(command, session=command), command)
@@ -728,11 +725,11 @@ class TheReadme(Nudged):
         self.assertIn("echo '- [A](a.md)' >> ~/.claude/projects/p/memory/MEMORY.md", allowed)
 
     def test_each_gap_is_named_and_allowed_through_the_hook(self):
-        """A fix fails here until the README drops the gap."""
+        """A fix fails here until the page drops the gap."""
         named = " ".join(listing(section(), "These are allowed today:").split())
         for phrase, call in GAPS.items():
             with self.subTest(phrase=phrase):
-                self.assertIn(phrase, named, "the README's list does not name this gap")
+                self.assertIn(phrase, named, "the page's list does not name this gap")
                 if call is not None:
                     tool, tool_input = call
                     if tool != "Bash":  # a file tool's path is absolute: ~ stands for the test's home
@@ -750,7 +747,7 @@ class TheReadme(Nudged):
 
     def test_the_marker_the_rule_log_and_turning_it_off_are_named(self):
         text = section()
-        for name in ("`marker`", f"`{DEFAULT}`", "`BF_GUARDS_RULELOG`", "### Turn it off", "/hooks"):
+        for name in ("`marker`", f"`{DEFAULT}`", "`BF_GUARDS_RULELOG`", "## Turn it off", "/hooks"):
             self.assertIn(name, text)
 
 

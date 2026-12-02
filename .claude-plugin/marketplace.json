@@ -1,0 +1,15 @@
+{
+  "name": "buildforge-guards",
+  "description": "Claude Code guards that stop an agent from hurting live systems: one plugin, sourced from this repo.",
+  "owner": {
+    "name": "The buildforge-guards authors"
+  },
+  "plugins": [
+    {
+      "name": "buildforge-guards",
+      "source": "./",
+      "description": "Claude Code guards: compose_guard, push_guard and memory_nudge, wired as PreToolUse hooks.",
+      "version": "0.6.0"
+    }
+  ]
+}

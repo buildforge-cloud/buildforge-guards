@@ -1,0 +1,37 @@
+{
+  "description": "buildforge-guards: compose_guard, push_guard and memory_nudge. Each fails open: a guard of its own trouble lets the call through.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/guards/compose_guard.py\" || true",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/guards/push_guard.py\" || true",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/guards/memory_nudge.py\" || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
