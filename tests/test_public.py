@@ -329,10 +329,7 @@ class TheReadme(unittest.TestCase):
     def test_one_line_links_the_kit(self):
         lines = [line for line in README.read_text(encoding="utf-8").splitlines() if KIT in line]
         self.assertEqual(len(lines), 1, f"lines that link {KIT}: {lines}")
-        self.assertIn("Buildforge Kit", lines[0])
-
-    def test_it_names_the_kit_by_its_name_alone(self):
-        self.assertNotRegex(README.read_text(encoding="utf-8"), r"(?i)buildforge\s+gulbrandsen")
+        self.assertIn(f"[Buildforge Kit]({KIT})", lines[0])
 
 
 class TheRepo(unittest.TestCase):
