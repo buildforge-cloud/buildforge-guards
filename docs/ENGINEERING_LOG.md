@@ -273,3 +273,31 @@ that fail or flood. The decisions the code does not say:
 - `strategy/STRATEGY.md`: Now and open question 2 say the review is done and
   what is left; Measure counts 8 tags and 387 tests. `changes.d/19.md`
   folded into CLAUDE.md.
+
+## 2026-12-04 -- the README drops the private-draft line and links the kit (#23)
+
+The repo has been public since 2 Dec, but the README still opened with
+"Private draft. Not released yet". That line is gone. In its place, one line
+says the pack is one part of the Buildforge Kit and links its page.
+
+- `README.md`: only that line changed. Each other claim was checked against
+  the tags, the guards' versions, the plugin's JSON and `LICENSE`, and all
+  still hold.
+- `tests/test_public.py`: the page rule refused any link off this repo, so
+  it is narrowed by one exception. `KIT` is allowed in the README only, and
+  only as that exact URL. A pair test shows the same link on another page,
+  the host's root, another path on the host, a path under the kit's and
+  `kits` are each still refused. `TheReadme` pins two things: no
+  private-draft line, and exactly one line that links the kit, holding
+  `[Buildforge Kit](KIT)` as written, so no word can creep into the name.
+  Three tests went red before the change. The pair test passed on its first
+  run, so the exception was widened by hand, first to every page, then to
+  the whole host, and the pair test caught both, read from the output. The
+  `[Buildforge Kit](KIT)` pin went red against two README mutants: a word
+  inside the link text, and the name outside the link.
+- A first version pinned the kit's name with a test that held a person's
+  name: a leak in a public repo, since the scan cannot know names. It was
+  dropped before the merge; the exact-link pin does its job without naming
+  anyone.
+- `changes.d/21.md` is folded into CLAUDE.md's "No names of ours" bullet,
+  which also says the repo is now public and names the one allowed link.
