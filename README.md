@@ -1,6 +1,6 @@
 # buildforge-guards
 
-> **Private draft.** Not released yet: names, layout and licence holder may still change.
+This guard pack is one part of the [Buildforge Kit](https://buildforge.cloud/kit).
 
 Claude Code guards: hooks that stop an AI agent from hurting live systems or
 wasting tokens, and a nudge that asks it to turn a lesson into code. Each
