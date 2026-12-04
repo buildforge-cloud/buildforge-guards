@@ -7,7 +7,9 @@ pages whose links open.
 publish them. So a file fails on an e-mail address, an IP address, a home folder, a
 repo of this repo's owner other than this one, a role of the maintainers' own way of
 working, or a ticket number; a page fails, too, on a link to an issue, a link off
-this repo, or a link that does not open. Stdlib only, like the guards.
+this repo, or a link that does not open. Stdlib only, like the guards. One link off
+this repo is allowed, in the README only: `KIT`, the page of the kit the pack is
+one part of.
 
 This file holds the shapes, so it is the one file the scan skips. A shape can find
 what is no name of ours: the role rule finds any worker, a service worker or Web
@@ -39,6 +41,7 @@ if _THIS_REPO is None:
     raise AssertionError(f"plugin.json's repository is no GitHub address, so the scan cannot tell "
                          f"this repo from another: {REPOSITORY!r}")
 OWNER, REPO = _THIS_REPO.groups()
+KIT = "https://buildforge.cloud/kit"  # the one link off this repo a page holds: the README's
 
 
 # Each shape a file of ours must not hold, in code and prose alike.
@@ -105,6 +108,8 @@ def page_findings(text: str, where: Path) -> list[tuple[str, str]]:
              for m in re.finditer(r"(?<![\w&#/])#\d+\b|https?://\S*?/(?:issues|pull)/\d+", text)]
     for url in re.findall(r"https?://[^\s)>\]\"']+", text):
         url = url.rstrip(".,;:!?")  # the end of a sentence
+        if where == README and url == KIT:
+            continue
         if not re.match(rf"{re.escape(REPOSITORY)}(?:\.git)?(?:[/#]|$)", url):
             found.append(("a link off this repo", url))
     inline = re.findall(r"\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'(][^)]*)?\)", text)  # an optional title
@@ -229,6 +234,16 @@ class PageRule(unittest.TestCase):
     def test_a_link_to_a_heading_that_is_not_there(self):
         self.assertIn("a link that does not open", self.rules("[x](compose_guard.md#no-such-heading)"))
 
+    def test_the_kit_link_in_the_readme_is_no_link_off_this_repo(self):
+        self.assertEqual(page_findings(f"Part of the [Kit]({KIT}).", README), [])
+
+    def test_the_kit_link_on_another_page_or_another_link_on_its_host_is(self):
+        self.assertIn("a link off this repo", self.rules(f"Part of the [Kit]({KIT})."))
+        host = KIT.rsplit("/", 1)[0]
+        for url in (f"{host}/", f"{host}/pricing", f"{KIT}/x", f"{KIT}s"):
+            with self.subTest(url=url):
+                self.assertIn("a link off this repo", [r for r, _ in page_findings(f"see {url}", README)])
+
     def test_a_link_that_opens_and_a_link_in_code(self):
         text = ("[x](compose_guard.md#install-with-the-plugin), [y](../guards/shellparse.py), "
                 "[z](#what-it-stops), and `echo '- [A](a.md)' >> MEMORY.md`")
@@ -303,6 +318,18 @@ class Anchors(unittest.TestCase):
             md.write_text("# p\n\n## Turn it off\n\n## Turn it off\n\n## `x` and [the link](y.md)\n",
                           encoding="utf-8")
             self.assertEqual(slugs(md), {"p", "turn-it-off", "turn-it-off-1", "x-and-the-link"})
+
+
+class TheReadme(unittest.TestCase):
+    """What a stranger reads first: the pack is out, and it is one part of the Kit."""
+
+    def test_it_is_no_private_draft(self):
+        self.assertNotRegex(README.read_text(encoding="utf-8"), r"(?i)private draft|not released yet")
+
+    def test_one_line_links_the_kit(self):
+        lines = [line for line in README.read_text(encoding="utf-8").splitlines() if KIT in line]
+        self.assertEqual(len(lines), 1, f"lines that link {KIT}: {lines}")
+        self.assertIn(f"[Buildforge Kit]({KIT})", lines[0])
 
 
 class TheRepo(unittest.TestCase):
