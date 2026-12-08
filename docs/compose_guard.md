@@ -36,13 +36,14 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
   program's own options: `sudo`, `doas`, `env` (and the words of an `env -S
   '...'` string), `timeout`, `nice`, `nohup`, `setsid`, `stdbuf`, `command`,
   `coproc`, `exec`, `time`, `xargs` and `watch -x`, and after find's `-exec`,
-  `-execdir`, `-ok` or `-okdir`
+  `-execdir`, `-ok` or `-okdir`, wherever it stands among find's tests
+  (after `!`, inside `\( \)`, after an earlier `-exec ... \;`)
 - the same command in a string a shell runs: `bash -c '...'` (and `sh`, `zsh`,
   `dash`, `ksh`), `eval '...'`, `su -c '...'` or `watch '...'`, and in a heredoc
   fed to a shell or to a program that starts one: `bash <<EOF`, `sudo bash
   <<EOF`, `su - deploy <<EOF`, `sudo -i <<EOF`, `doas -s <<EOF`, or piped
   into one, as in `cat <<EOF | bash`, the `bash` on the line after the
-  heredoc too
+  heredoc too; and in a here-string fed to one: `bash <<< '...'`
 
 It allows:
 

@@ -418,6 +418,12 @@ SIDE_DOORS = {
     "a command after find's {} +": "find . -exec echo {} + -exec docker compose up \\;",
     "find's second -exec": "find . -exec echo {} \\; -exec docker compose up \\;",
     "find -exec sh -c": "find . -exec sh -c 'docker compose up -d' \\;",
+    # shlex reads find's `!`, `\(`, `\)` and `\;` as the shell's, so the rest
+    # of the find arrives as a command that starts with a predicate.
+    "find's -exec after !": "find . ! -name x -exec docker compose up -d \\;",
+    "find's -exec inside \\( \\)": "find . \\( -name x -exec docker compose up -d \\; \\)",
+    "find's -exec after a predicate after \\;": (
+        "find . -exec echo {} \\; -name x -exec docker compose up -d \\;"),
     # A shell reads a heredoc fed to it as commands, not as text.
     "a heredoc fed to a shell": "bash <<EOF\ndocker compose up -d\nEOF",
     "a heredoc with a quoted end word fed to a shell": "sh <<'EOF'\ndocker compose up -d\nEOF",
@@ -460,6 +466,9 @@ SIDE_DOORS = {
     "a heredoc fed to sudo -s": "sudo -s <<EOF\ndocker compose up -d\nEOF",
     "a heredoc fed to doas -s": "doas -s <<EOF\ndocker compose up -d\nEOF",
     "a heredoc piped into sudo -i": "cat <<EOF | sudo -i\ndocker compose up -d\nEOF",
+    # A here-string fed to a shell is a command line too.
+    "a here-string fed to a shell": "bash <<< 'docker compose up -d'",
+    "a here-string fed to sudo -i": "sudo -i <<< 'docker compose up -d'",
     # Each heredoc on a line has a body, and its own end word.
     "a second heredoc on a line, with an open quote": (
         "docker compose up -d\ncat <<A <<B\nx\nA\ndon't\nB"),
@@ -486,6 +495,10 @@ SIDE_DOOR_LOOKALIKES = {
     "find -exec of another command": "find . -exec echo {} \\;",
     "find -exec grep for the phrase": "find . -name '*.md' -exec grep -l 'docker compose up' {} +",
     "find with no -exec": "find . -name docker-compose.yml",
+    "find's -exec grep after !": "find . ! -name x -exec grep -l 'docker compose up' {} +",
+    "a here-string fed to another program": "cat <<< 'docker compose up -d'",
+    "a here-string fed to a shell, with no compose command": "bash <<< 'echo hi'",
+    "a shell's output to a file named like the command": "bash -c 'echo hi' > 'docker compose up -d'",
     "a heredoc fed to a shell with no compose command": "bash <<EOF\necho hi\nEOF",
     "a heredoc fed to a shell with a read-only compose": "bash <<EOF\ndocker compose ps\nEOF",
     "|& into another command": "echo x |& cat",

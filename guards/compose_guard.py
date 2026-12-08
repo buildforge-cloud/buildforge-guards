@@ -49,7 +49,8 @@ WRAPPERS, with their options, and the words of an `env -S` string;
 `docker-compose` and a docker named by its full path; docker's own options
 before its subcommand; the string a shell's `-c`, `eval`, `su -c` or `watch`
 runs, read as a command line of its own; the command after `watch -x` and
-find's `-exec`; a heredoc fed to a shell, or to `su`, `sudo -i` or `doas -s`;
+find's `-exec`, wherever it stands among find's tests; a heredoc or a
+here-string (`<<<`) fed to a shell, or to `su`, `sudo -i` or `doas -s`;
 and each command after `|&` or an operator glued to another (`)&&`), in a
 `<(...)` or `>(...)`, or behind a redirect that stands before it.
 
@@ -435,40 +436,56 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
     except ValueError:
         # Unbalanced quotes, usually a partial command. Fail open.
         return None
-    for words in simple_commands(tokens):
+    here: list[list[str]] = []
+    commands = simple_commands(tokens, here)
+    for words, strings in zip(commands, here):
         # ⚠️ Each command answers for itself only, and the first refusal
         # wins: an allowed `docker compose ps` must not end the reading of
         # the `docker compose up -d` after it.
         reason = judge(words, config or {}, cwd, depth)
         if reason:
             return reason
+        # A here-string fed to a shell (`bash <<< '...'`) is a command line.
+        if strings and reads_commands(words):
+            for string in strings:
+                reason = verdict(string, config, cwd, depth + 1)
+                if reason:
+                    return reason
     return None
 
 
-def simple_commands(tokens: list[str]) -> list[list[str]]:
+def simple_commands(tokens: list[str], here: list[list[str]] | None = None) -> list[list[str]]:
     """The words of each command, split at the operators, with each redirect
-    and the file it names left out: that file is not a command.
+    and the file it names left out: that file is not a command. `here`, when
+    given, gets one list per command: the words of its here-strings (`<<<`).
 
     ⚠️ **And the number before a redirect**: shlex reads `2>/dev/null` as
     `2`, `>`, `/dev/null`, so a command that started with one began with the
     word `2`, and the docker after it was never at a command position.
     """
     commands: list[list[str]] = [[]]
-    skip_next = False
+    strings: list[list[str]] = [[]]
+    redirect = None
     for token in tokens:
-        if skip_next:
-            skip_next = False
+        if redirect is not None:
+            last, redirect = redirect, None
             if token not in ("<(", ">("):  # ⚠️ `> >(cmd)` names no file: cmd runs
+                if last == "<<<":
+                    strings[-1].append(token)
                 continue
         if token in REDIRECTS:
-            skip_next = True
+            redirect = token
             if commands[-1] and FD_NUMBER.fullmatch(commands[-1][-1]):
                 commands[-1].pop()
         elif token in SEPARATORS:
             commands.append([])
+            strings.append([])
         else:
             commands[-1].append(token)
-    return [words for words in commands if words]
+    kept = [index for index, words in enumerate(commands) if words]
+    if here is not None:
+        here.extend(strings[index] for index in kept)
+    return [commands[index] for index in kept]
 
 
 def program(word: str) -> str:
@@ -499,9 +516,10 @@ def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
         if runs_as_is:
             return judge(command, config, cwd, depth + 1)
         return verdict(" ".join(command), config, cwd, depth + 1)
-    if name == "find" or name in FIND_RUNS:
-        # ⚠️ shlex reads find's `\;` as the shell's `;`, so a second `-exec`
-        # starts a command of its own: no program is named `-exec`.
+    if name == "find" or words[0].startswith("-"):
+        # ⚠️ shlex reads find's `\;`, `!`, `\(` and `\)` as the shell's, so
+        # the rest of a find arrives as a command of its own, which starts
+        # with a predicate (`-name x -exec ...`): no program starts with `-`.
         return judge_find(words, config, cwd, depth)
     if name == "docker-compose":
         return judge_compose(words[1:], config, cwd)
