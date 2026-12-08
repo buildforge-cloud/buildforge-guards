@@ -49,7 +49,8 @@ WRAPPERS, with their options, and the words of an `env -S` string;
 `docker-compose` and a docker named by its full path; docker's own options
 before its subcommand; the string a shell's `-c`, `eval`, `su -c` or `watch`
 runs, read as a command line of its own; the command after `watch -x` and
-find's `-exec`; a heredoc fed to a shell; and each command after `|&`, in a
+find's `-exec`; a heredoc fed to a shell, or to `su`, `sudo -i` or `doas -s`;
+and each command after `|&` or an operator glued to another (`)&&`), in a
 `<(...)` or `>(...)`, or behind a redirect that stands before it.
 
 ## What it will never do
@@ -259,7 +260,13 @@ def deny(reason: str) -> None:
 
 
 # `<<EOF`, `<<-'EOF'`; never the `<<<` of a here-string, which has no body.
-HEREDOC = re.compile(r"(?<!<)<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+# Its end word, quoted (`<<'EOF-1'`, `<<""`) or not (`<<EOF-1`, `<<\EOF`): a
+# word cut short at its `-` never meets its end line, so the body ran on to
+# the end of the call, and the commands after it were dropped with it.
+HEREDOC = re.compile(r"""(?<!<)<<-?\s*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z_][^\s'"<>|&;()]*))""")
+# A line that ends in a pipe (`|` or `|&`, never `||`) goes on after the
+# heredoc's body, and feeds its output to the next line's command.
+GOES_ON = re.compile(r"(?<!\|)\|&?\s*$")
 # A backslash and the character it escapes (a newline too), or a bare newline.
 BACKSLASH_OR_NEWLINE = re.compile(r"\\(.)|\n", re.DOTALL)
 
@@ -275,6 +282,13 @@ SEPARATORS = {"&&", "||", ";", ";;", "|", "|&", "(", ")", "<(", ">(", "{", "}", 
 # the file it names after it (`>| log docker compose up -d`).
 REDIRECTS = {"<", ">", ">>", ">|", "<>", "<<", "<<<", "<&", ">&", "&>", "&>>"}
 FD_NUMBER = re.compile(r"[0-9]+")
+# ⚠️ **shlex reads a RUN of operator characters as one token**: `)<(`, `)&&`,
+# `|&(`, none of them a separator, so the command after one was never at a
+# command position. Each run is split into bash's operators, longest first.
+PUNCTUATION = set("();<>|&")
+OPERATOR = re.compile("|".join(
+    re.escape(op) for op in sorted((op for op in SEPARATORS | REDIRECTS if set(op) <= PUNCTUATION),
+                                   key=len, reverse=True)))
 
 
 def tokenise(text: str) -> list[str]:
@@ -289,7 +303,14 @@ def tokenise(text: str) -> list[str]:
     """
     lexer = shlex.shlex(end_lines(text), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
-    return list(lexer)
+    tokens: list[str] = []
+    for token in lexer:
+        # Not an empty word (`-p ''`): it is a word, and no run of operators.
+        if token and set(token) <= PUNCTUATION:
+            tokens.extend(OPERATOR.findall(token))
+        else:
+            tokens.append(token)
+    return tokens
 
 
 def end_lines(text: str) -> str:
@@ -321,15 +342,17 @@ def strip_heredocs(command: str, scripts: list[str] | None = None) -> str:
     written -- and the shell never executes it. Leaving it in makes any
     sentence that starts with a command word look like a command.
 
-    ⚠️ **Unless the line runs a shell** (`bash <<EOF`, `sudo bash <<EOF`,
-    `cat <<EOF | bash`): a shell reads its input as commands, so `scripts`,
-    when given, gets that body, to be read as a command line of its own. Not
-    in place: an open quote in it (`echo don't`) would leave the whole call
-    unread, and so allowed.
+    ⚠️ **Unless the line runs a shell** (`bash <<EOF`, `sudo -i <<EOF`,
+    `cat <<EOF | bash`, see reads_commands), or goes on after the bodies into
+    one (`cat <<EOF |`, the body, then `bash`): a shell reads its input as
+    commands, so `scripts`, when given, gets each body of that line, to be
+    read as a command line of its own. Not in place: an open quote in one
+    (`echo don't`) would leave the whole call unread, and so allowed.
 
-    Kept simple on purpose: the opening line stays, because it holds the real
-    command. An unterminated heredoc drops the rest, which errs toward
-    allowing -- which is the direction this file always errs.
+    Each heredoc of a line has a body, in order (`cat <<A <<B`). Kept simple
+    on purpose: the opening line stays, because it holds the real command.
+    An unterminated heredoc drops the rest, which errs toward allowing --
+    which is the direction this file always errs.
     """
     lines = command.split("\n")
     kept: list[str] = []
@@ -337,32 +360,43 @@ def strip_heredocs(command: str, scripts: list[str] | None = None) -> str:
     while index < len(lines):
         line = lines[index]
         kept.append(line)
-        match = HEREDOC.search(line)
         index += 1
-        if not match:
-            continue
-        terminator = match.group(1)
-        start = index
-        while index < len(lines) and lines[index].strip() != terminator:
-            index += 1
-        if scripts is not None and runs_a_shell(line):
-            scripts.append("\n".join(lines[start:index]))
-        index += 1  # the terminator itself
+        bodies = []
+        for match in HEREDOC.finditer(line):
+            terminator = next(word for word in match.groups() if word is not None)
+            start = index
+            while index < len(lines) and lines[index].strip() != terminator:
+                index += 1
+            bodies.append("\n".join(lines[start:index]))
+            index += 1  # the terminator itself
+        if bodies and scripts is not None:
+            goes_on = lines[index:index + 1] if GOES_ON.search(line) else []
+            if runs_a_shell(" ".join([line, *goes_on])):
+                scripts.extend(bodies)
     return "\n".join(kept)
 
 
 def runs_a_shell(line: str) -> bool:
-    """True when a command on the line is a shell, behind a wrapper too. A
-    line that cannot be read (an open quote: `"$(cat <<'MSG'`) runs none."""
+    """True when a command on the line reads its input as commands (see
+    reads_commands). A line that cannot be read (an open quote: `"$(cat
+    <<'MSG'`) runs none."""
     try:
         tokens = tokenise(line)
     except ValueError:
         return False
-    for words in simple_commands(tokens):
-        words = unwrap(words)
-        if words and program(words[0]) in SHELLS:
-            return True
-    return False
+    return any(reads_commands(words) for words in simple_commands(tokens))
+
+
+def reads_commands(words: list[str]) -> bool:
+    """True for a shell, behind a wrapper too; for su with no `-c`, which
+    starts the user's shell; and for sudo or doas with no command left, as
+    `sudo -i`, `sudo -s` or `doas -s`, which start one. (A `sudo -l` or `-v`
+    with a heredoc reads none, and is read as if it did: errs toward reading.)"""
+    run = unwrap(words)
+    if not run:
+        return any(program(word) in ("sudo", "doas") for word in words)
+    name = program(run[0])
+    return name in SHELLS or (name == "su" and not su_strings(run[1:]))
 
 
 def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd: str | None = None,
@@ -424,7 +458,7 @@ def simple_commands(tokens: list[str]) -> list[list[str]]:
     for token in tokens:
         if skip_next:
             skip_next = False
-            if token not in SEPARATORS:  # ⚠️ `> >(cmd)` names no file: cmd runs
+            if token not in ("<(", ">("):  # ⚠️ `> >(cmd)` names no file: cmd runs
                 continue
         if token in REDIRECTS:
             skip_next = True
@@ -489,6 +523,9 @@ def unwrap(words: list[str]) -> list[str]:
         if name == "env":
             words = words[:1] + split_strings(words[1:])
         start = 1 + options_width(words[1:], WRAPPERS[name])
+        if name == "doas" and any(value_of(word, [], "-C", (), WRAPPERS[name])[0] is not None
+                                  for word in words[1:start] if word.startswith("-")):
+            return []  # `doas -C <config> cmd` only checks the config: it runs nothing
         if name == "timeout":
             start += 1  # its duration
         words = words[start:]

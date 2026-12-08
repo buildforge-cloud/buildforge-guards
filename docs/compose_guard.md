@@ -38,7 +38,10 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
   `-execdir`, `-ok` or `-okdir`
 - the same command in a string a shell runs: `bash -c '...'` (and `sh`, `zsh`,
   `dash`, `ksh`), `eval '...'`, `su -c '...'` or `watch '...'`, and in a heredoc
-  fed to a shell: `bash <<EOF`, `sudo bash <<EOF` or `cat <<EOF | bash`
+  fed to a shell or to a program that starts one: `bash <<EOF`, `sudo bash
+  <<EOF`, `su - deploy <<EOF`, `sudo -i <<EOF`, `doas -s <<EOF`, or piped
+  into one, as in `cat <<EOF | bash`, the `bash` on the line after the
+  heredoc too
 
 It allows:
 
@@ -65,8 +68,9 @@ It does not catch everything. These are allowed today:
 - a command behind a program the list above does not name, such as
   `runuser`, `ionice` or `flock`
 - a command inside a string another program runs, such as `ssh host '...'`,
-  a script file, text piped into a shell (`echo '...' | bash`), or `"$(...)"`
-  inside double quotes
+  a script file, text piped into a shell (`echo '...' | bash`), or a
+  `$(...)` or backtick inside double quotes or in a heredoc body that no
+  shell reads (bash runs it as it fills the body in)
 - a command on a line before a quote that is never closed: the guard cannot
   read the call, so it allows it, while bash runs the lines before the
   broken one
@@ -80,8 +84,9 @@ And it denies three correct forms:
   reads them only before it. Write them first.
 - `docker compose --dry-run up`, which changes nothing.
 - a heredoc whose body names such a command, on a line that runs a shell
-  which does not read it as commands, as in `bash script.sh <<EOF`: the
-  guard reads the body of any heredoc on a line that runs a shell.
+  which does not read it as commands, as in `bash script.sh <<EOF` or `cat
+  <<A >notes; bash <<B`: the guard reads the body of each heredoc on a line
+  that runs a shell.
 
 ## Install with the plugin
 

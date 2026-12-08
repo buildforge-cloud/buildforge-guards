@@ -243,7 +243,7 @@ OPTIONS_WITH_A_VALUE = {
              "--login-class class", "-h localhost", "--host localhost", "-a type",
              "--auth-type type"],
     "env": ["-u HOME", "--unset HOME", "-C /srv", "--chdir /srv", "-a name", "--argv0 name"],
-    "doas": ["-u deploy", "-a style", "-C /etc/doas.conf"],
+    "doas": ["-u deploy", "-a style"],  # not -C: doas then only checks its config
     "watch": ["-n 5", "--interval 5", "-q 3", "--equexit 3"],
     "timeout": ["-s KILL 60", "--signal KILL 60", "-k 5 60", "--kill-after 5 60"],
     "nice": ["-n 5", "--adjustment 5"],
@@ -265,6 +265,8 @@ KEPT = {
     "an --env-file before up": "docker compose --env-file .env.prod up -d",
     "a --profile before up": "docker compose --profile web up -d",
     "an option compose may add later, before up": "docker compose --new-option value up -d",
+    # An empty value is a word too: dropped, `--profile` took `up` as its value.
+    "an empty option value before up": "docker compose --profile '' up -d",
     # The wrappers 0.1.1 read through, now in the same table as the new ones.
     "nohup": "nohup docker compose up -d",
     "setsid": "setsid docker compose up -d",
@@ -445,6 +447,26 @@ SIDE_DOORS = {
     "<( )": "cat <(docker compose up -d)",
     ">( )": "tee >(docker compose up -d) < /dev/null",
     ">( ) as a redirect's target": "echo x > >(docker compose up -d)",
+    # Found by the self-review of this change. shlex reads a run of operator
+    # characters as ONE token: `)<(`, `)&&`, `|&(` were no separator.
+    "<( ) right after another": "diff <(ls)<(docker compose up -d)",
+    ">( ) right after another": "tee >(cat)>(docker compose up -d)",
+    "|& glued to (": "x|&(docker compose up -d)",
+    "&& glued to )": "(cd app)&&docker compose up -d",
+    "| glued to )": "(echo hi)|docker compose up -d",
+    # A program that starts a shell reads a heredoc as commands too.
+    "a heredoc fed to su": "su - deploy <<EOF\ndocker compose up -d\nEOF",
+    "a heredoc fed to sudo -i": "sudo -i <<EOF\ndocker compose up -d\nEOF",
+    "a heredoc fed to sudo -s": "sudo -s <<EOF\ndocker compose up -d\nEOF",
+    "a heredoc fed to doas -s": "doas -s <<EOF\ndocker compose up -d\nEOF",
+    "a heredoc piped into sudo -i": "cat <<EOF | sudo -i\ndocker compose up -d\nEOF",
+    # Each heredoc on a line has a body, and its own end word.
+    "a second heredoc on a line, with an open quote": (
+        "docker compose up -d\ncat <<A <<B\nx\nA\ndon't\nB"),
+    "a quoted end word with a dash": "cat <<'EOF-1'\nx\nEOF-1\ndocker compose up -d",
+    "an end word with a dash": "cat <<EOF-1\nx\nEOF-1\ndocker compose up -d",
+    # bash reads the rest of the command after the body, here a pipe into a shell.
+    "a pipe into a shell after the body": "cat <<'EOF' |\ndocker compose up -d\nEOF\nbash",
 }
 
 # And a harmless lookalike of each: reading through must not refuse it.
@@ -473,6 +495,17 @@ SIDE_DOOR_LOOKALIKES = {
     "coproc of another command": "coproc date",
     "<( ) of another command": "diff <(ls a) <(ls b)",
     ">( ) of another command": "echo x > >(cat)",
+    # Found by the self-review of this change.
+    "a redirect into a file named like a keyword": "echo x > do docker compose up -d",
+    "doas -C, which only checks its config": "doas -C /etc/doas.conf docker compose up -d",
+    "doas -nC, C in a cluster": "doas -nC /etc/doas.conf docker compose up -d",
+    "glued operators around read-only commands": "(cd app)&&docker compose ps",
+    "a heredoc fed to su -c's command": "su -c cat deploy <<EOF\ndocker compose up -d\nEOF",
+    "a pipe into another program after the body": "cat <<'EOF' |\ndocker compose up -d\nEOF\ngrep up",
+    "&& after the body: the shell reads none of it": "cat <<'EOF' &&\ndocker compose up -d\nEOF\nbash",
+    "|| after the body: the shell reads none of it": "cat <<'EOF' ||\ndocker compose up -d\nEOF\nbash",
+    "a body that mentions it, its end word double-quoted": 'cat <<"EOF-1"\ndocker compose up -d\nEOF-1',
+    "a body that mentions it, its end word after a backslash": "cat <<\\EOF\ndocker compose up -d\nEOF",
 }
 
 
