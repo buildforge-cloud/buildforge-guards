@@ -158,9 +158,10 @@ WATCH_OPTIONS = {"-n", "--interval", "-q", "--equexit"}
 # find runs the command after each of these, up to its `;` or `{} +`.
 FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
 
-# How many `eval` or `-c` strings, or commands another runs (`watch -x`,
-# `find -exec`), deep the guard reads. A command nested deeper is allowed: it
-# is the guard's own limit, and that never blocks work.
+# How many `eval` or `-c` strings, heredocs fed to a shell, or commands
+# another runs (`watch -x`, `find -exec`), deep the guard reads. A command
+# nested deeper is allowed: it is the guard's own limit, and that never
+# blocks work.
 NESTING = 8
 
 ADVICE = (
@@ -313,7 +314,7 @@ def end_lines(text: str) -> str:
     )
 
 
-def strip_heredocs(command: str) -> str:
+def strip_heredocs(command: str, scripts: list[str] | None = None) -> str:
     """Remove every heredoc BODY, keeping the line that opens it.
 
     A heredoc body is DATA -- a commit message, a config file, a script being
@@ -321,8 +322,10 @@ def strip_heredocs(command: str) -> str:
     sentence that starts with a command word look like a command.
 
     ⚠️ **Unless the line runs a shell** (`bash <<EOF`, `sudo bash <<EOF`,
-    `cat <<EOF | bash`): a shell reads its input as commands, so that body
-    stays, to be read as the lines of the call.
+    `cat <<EOF | bash`): a shell reads its input as commands, so `scripts`,
+    when given, gets that body, to be read as a command line of its own. Not
+    in place: an open quote in it (`echo don't`) would leave the whole call
+    unread, and so allowed.
 
     Kept simple on purpose: the opening line stays, because it holds the real
     command. An unterminated heredoc drops the rest, which errs toward
@@ -336,11 +339,14 @@ def strip_heredocs(command: str) -> str:
         kept.append(line)
         match = HEREDOC.search(line)
         index += 1
-        if not match or runs_a_shell(line):
+        if not match:
             continue
         terminator = match.group(1)
+        start = index
         while index < len(lines) and lines[index].strip() != terminator:
             index += 1
+        if scripts is not None and runs_a_shell(line):
+            scripts.append("\n".join(lines[start:index]))
         index += 1  # the terminator itself
     return "\n".join(kept)
 
@@ -384,8 +390,14 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
     """
     if depth > NESTING:
         return None
+    scripts: list[str] = []
+    text = strip_heredocs(command, scripts)
+    for script in scripts:
+        reason = verdict(script, config, cwd, depth + 1)
+        if reason:
+            return reason
     try:
-        tokens = tokenise(strip_heredocs(command))
+        tokens = tokenise(text)
     except ValueError:
         # Unbalanced quotes, usually a partial command. Fail open.
         return None

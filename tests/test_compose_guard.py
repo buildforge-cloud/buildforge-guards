@@ -422,6 +422,11 @@ SIDE_DOORS = {
     "a heredoc fed to sudo bash": "sudo bash <<EOF\ndocker compose up -d\nEOF",
     "a heredoc with <<- fed to a shell": "bash <<-EOF\n\tdocker compose up -d\n\tEOF",
     "a heredoc piped into a shell": "cat <<EOF | bash\ndocker compose up -d\nEOF",
+    # A body the guard cannot read (an open quote) must not cost the rest of the call.
+    "a compose before a shell's heredoc with an open quote": (
+        "docker compose up -d; bash <<EOF\necho don't\nEOF"),
+    "a compose after a shell's heredoc with an open quote": (
+        "bash <<EOF\necho don't\nEOF\ndocker compose up -d"),
     # |& pipes both streams: the command after it is a command.
     "|&": "echo x |& docker compose up -d",
     "|& with no spaces": "echo x|&docker compose up -d",

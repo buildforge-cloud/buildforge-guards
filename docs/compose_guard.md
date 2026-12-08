@@ -188,7 +188,8 @@ applies. The file is read from the project root that Claude Code names in
 It never blocks work because of its own trouble. If the input cannot be read,
 or anything goes wrong inside the guard, the command is allowed. So is a
 command nested more than 8 deep in `bash -c`, `eval`, `su -c` or `watch`
-strings, or in commands that `watch -x` or find's `-exec` run.
+strings, heredocs fed to a shell, or commands that `watch -x` or find's
+`-exec` run.
 
 Each hook command, the plugin's too, ends in `|| true`, so a guard file that
 is gone lets every call through. Without it, `python3` exits 2 on a missing
