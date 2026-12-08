@@ -28,7 +28,8 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
   (`docker --context prod compose up`)
 - the same command hidden after another one, as in `cd app && docker compose up -d`,
   `echo hi; docker compose up`, `if docker compose up; then ...`, `echo x |&
-  docker compose up`, or on a later line of a multi-line call; in a process
+  docker compose up`, `(cd app)&&docker compose up` with no space, or on a
+  later line of a multi-line call; in a process
   substitution, `<(...)` or `>(...)`; or behind a redirect written first,
   as in `>| log docker compose up -d` or `&>> log docker compose up -d`
 - the same command behind `VAR=x` or a program that runs it, with that
