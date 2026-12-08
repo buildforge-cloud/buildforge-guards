@@ -9,7 +9,7 @@
       "name": "buildforge-guards",
       "source": "./",
       "description": "Claude Code guards: compose_guard, push_guard and memory_nudge, wired as PreToolUse hooks.",
-      "version": "0.6.0"
+      "version": "0.7.0"
     }
   ]
 }
