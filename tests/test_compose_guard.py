@@ -242,7 +242,9 @@ OPTIONS_WITH_A_VALUE = {
              "-T 60", "--command-timeout 60", "-p pw:", "--prompt pw:", "-c class",
              "--login-class class", "-h localhost", "--host localhost", "-a type",
              "--auth-type type"],
-    "env": ["-u HOME", "--unset HOME", "-C /srv", "--chdir /srv"],
+    "env": ["-u HOME", "--unset HOME", "-C /srv", "--chdir /srv", "-a name", "--argv0 name"],
+    "doas": ["-u deploy", "-a style", "-C /etc/doas.conf"],
+    "watch": ["-n 5", "--interval 5", "-q 3", "--equexit 3"],
     "timeout": ["-s KILL 60", "--signal KILL 60", "-k 5 60", "--kill-after 5 60"],
     "nice": ["-n 5", "--adjustment 5"],
     "stdbuf": ["-i 0", "--input 0", "-o L", "--output L", "-e 0", "--error 0"],
@@ -364,12 +366,121 @@ class TheGapsClosedIn020(unittest.TestCase):
         nested = "docker compose up -d"
         for _ in range(10):  # quoting triples the length at each level
             nested = "sh -c " + shlex.quote(nested)
-        for command in ("eval " * 1000 + "docker compose up -d", nested):
+        for command in ("eval " * 1000 + "docker compose up -d", nested,
+                        "watch -x " * 1000 + "docker compose up -d",
+                        "find . -exec " * 1000 + "docker compose up -d"):
             with self.subTest(command=command[:20]):
                 try:
                     verdict(command)
                 except Exception as exc:  # noqa: BLE001
                     self.fail(f"raised {exc!r} instead of answering")
+
+
+# ⚠️ **0.3.1 ALLOWED each of these**: a program or a shell form that runs the
+# command after it, which the guard did not read through. Each is a side door
+# to the live stack. The first of each group is the shape the issue reported.
+SIDE_DOORS = {
+    # env -S splits its string into the words it runs, options and all.
+    "env -S": "env -S 'docker compose up -d'",
+    "env --split-string": "env --split-string 'docker compose up -d'",
+    "env --split-string=": "env --split-string='docker compose up -d'",
+    "env -S with the string attached": "env -S'docker compose up -d'",
+    "env -iS, S last in a cluster": "env -iS 'docker compose up -d'",
+    "env -S with env's own options in the string": "env -S '-u HOME docker compose up -d'",
+    # su runs its -c string with the user's shell, whatever the order of its words.
+    "su -c": "su -c 'docker compose up -d' deploy",
+    "su --command=": "su --command='docker compose up -d' deploy",
+    "su --session-command": "su --session-command 'docker compose up -d' deploy",
+    "su -lc, c last in a cluster": "su -lc 'docker compose up -d' deploy",
+    "su - user -c, the -c after the user": "su - deploy -c 'docker compose up -d'",
+    "sudo su -c": "sudo su -c 'docker compose up -d'",
+    # doas runs the command after it, like sudo.
+    "doas": "doas docker compose up -d",
+    "doas -u and its user": "doas -u deploy docker compose up -d",
+    "doas -n": "doas -n docker compose up -d",
+    # watch runs its words with `sh -c`, or with -x as they are.
+    "watch": "watch docker compose up -d",
+    "watch -n and its interval": "watch -n 5 docker compose up -d",
+    "watch with the command as one string": "watch 'docker compose up -d'",
+    "watch -x": "watch -x docker compose up -d",
+    "watch -x bash -c": "watch -x bash -c 'docker compose up -d'",
+    "watch --exec bash -c": "watch --exec bash -c 'docker compose up -d'",
+    "watch -tx bash -c, x in a cluster": "watch -tx bash -c 'docker compose up -d'",
+    "watch --": "watch -- docker compose up -d",
+    # find runs the command after each -exec, -execdir, -ok and -okdir.
+    "find -exec": "find . -exec docker compose up \\;",
+    "find -execdir": "find . -execdir docker compose up \\;",
+    "find -ok": "find . -ok docker compose up \\;",
+    "find -okdir": "find . -okdir docker compose up \\;",
+    "find -exec ending in {} +": "find . -name '*.yml' -exec docker compose up -d {} +",
+    "a command after find's {} +": "find . -exec echo {} + -exec docker compose up \\;",
+    "find's second -exec": "find . -exec echo {} \\; -exec docker compose up \\;",
+    "find -exec sh -c": "find . -exec sh -c 'docker compose up -d' \\;",
+    # A shell reads a heredoc fed to it as commands, not as text.
+    "a heredoc fed to a shell": "bash <<EOF\ndocker compose up -d\nEOF",
+    "a heredoc with a quoted end word fed to a shell": "sh <<'EOF'\ndocker compose up -d\nEOF",
+    "a heredoc fed to sudo bash": "sudo bash <<EOF\ndocker compose up -d\nEOF",
+    "a heredoc with <<- fed to a shell": "bash <<-EOF\n\tdocker compose up -d\n\tEOF",
+    "a heredoc piped into a shell": "cat <<EOF | bash\ndocker compose up -d\nEOF",
+    # |& pipes both streams: the command after it is a command.
+    "|&": "echo x |& docker compose up -d",
+    "|& with no spaces": "echo x|&docker compose up -d",
+    # A redirect may stand anywhere in a command, and names a file, not a command.
+    "&>> after the command": "docker compose up -d &>> /tmp/log",
+    "&>> before the command": "&>> /tmp/log docker compose up -d",
+    "&>> between docker and compose": "docker &>> /tmp/log compose up -d",
+    ">| after the command": "docker compose up -d >| /tmp/log",
+    ">| before the command": ">| /tmp/log docker compose up -d",
+    ">| between a wrapper and docker": "sudo >| /tmp/log docker compose up -d",
+    "<> before the command": "<> /tmp/x docker compose up -d",
+    "<& between docker and compose": "docker 0<&3 compose up -d",
+    # coproc runs the command after it in the background.
+    "coproc": "coproc docker compose up -d",
+    # A process substitution runs the command inside it.
+    "<( )": "cat <(docker compose up -d)",
+    ">( )": "tee >(docker compose up -d) < /dev/null",
+    ">( ) as a redirect's target": "echo x > >(docker compose up -d)",
+}
+
+# And a harmless lookalike of each: reading through must not refuse it.
+SIDE_DOOR_LOOKALIKES = {
+    "env -S of another command": "env -S 'echo hi'",
+    "env -S of a read-only compose": "env -S 'docker compose ps'",
+    # -C takes the S as its folder, so the string is a program's name, no -S.
+    "env -CS: S is -C's folder": "env -CS 'docker compose up -d'",
+    "su -c of another command": "su -c 'ls'",
+    "su -c of a read-only compose": "su -c 'docker compose ps' deploy",
+    "su with no -c": "su - deploy",
+    "doas of another command": "doas ls",
+    "doas of a read-only compose": "doas docker compose ps",
+    "watch of another command": "watch date",
+    "watch of a read-only compose": "watch -n 2 docker compose ps",
+    "watch -x of another command": "watch -x date",
+    "find -exec of another command": "find . -exec echo {} \\;",
+    "find -exec grep for the phrase": "find . -name '*.md' -exec grep -l 'docker compose up' {} +",
+    "find with no -exec": "find . -name docker-compose.yml",
+    "a heredoc fed to a shell with no compose command": "bash <<EOF\necho hi\nEOF",
+    "a heredoc fed to a shell with a read-only compose": "bash <<EOF\ndocker compose ps\nEOF",
+    "|& into another command": "echo x |& cat",
+    "&>> after another command": "ls &>> /tmp/log",
+    ">| after another command": "echo x >| /tmp/log",
+    "<> before another command": "<> /tmp/x cat",
+    "coproc of another command": "coproc date",
+    "<( ) of another command": "diff <(ls a) <(ls b)",
+    ">( ) of another command": "echo x > >(cat)",
+}
+
+
+class TheSideDoorsClosedIn040(unittest.TestCase):
+    def test_each_is_denied(self):
+        for label, command in SIDE_DOORS.items():
+            with self.subTest(label=label):
+                self.assertIsNotNone(verdict(command), f"{label}: was allowed\n{command}")
+
+    def test_a_harmless_lookalike_of_each_is_allowed(self):
+        for label, command in SIDE_DOOR_LOOKALIKES.items():
+            with self.subTest(label=label):
+                self.assertIsNone(verdict(command), f"{label}: was denied\n{command}")
 
 
 class TheRule(unittest.TestCase):
@@ -399,7 +510,8 @@ class TheRule(unittest.TestCase):
     def test_it_fails_open_on_junk(self):
         """⚠️ A guard that refuses work because it could not parse its input
         is worse than the collision it prevents, and this one can refuse work."""
-        for junk in ["", "docker", "docker compose", "'unterminated", "docker run"]:
+        for junk in ["", "docker", "docker compose", "'unterminated", "docker run",
+                     "env -S \"echo '\""]:
             with self.subTest(junk=junk):
                 try:
                     verdict(junk)
@@ -800,6 +912,18 @@ class ThePage(InAProject):
             for command in commands:
                 with self.subTest(command=command):
                     self.assertIsNone(verdict(command), f"the page says {command!r} is allowed; it is denied")
+
+    def test_a_pinned_copy_is_moved_by_its_pin_never_copied_by_hand(self):
+        """⚠️ A project that pins this file holds its release byte for byte, and
+        an agent there reads the guard's own docstring first: "copy the file"
+        sent it to copy a newer one by hand, which the pin then refuses."""
+        import compose_guard
+        update = "shared_checks.py update compose_guard <release>"
+        for where, text in (("the docstring", compose_guard.__doc__),
+                            ("the page", " ".join(PAGE.read_text(encoding="utf-8").split()))):
+            with self.subTest(where=where):
+                self.assertTrue(update in " ".join(text.split()), f"{where} must name `{update}`")
+                self.assertFalse("copy the file" in text, f"{where} still says to copy the file")
 
     def test_the_config_example_is_one_the_guard_reads(self):
         examples = [block for block in page_blocks("json") if '"compose_guard"' in block]

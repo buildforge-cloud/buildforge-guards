@@ -27,13 +27,18 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
   (`/usr/bin/docker`), and docker's own options before the subcommand
   (`docker --context prod compose up`)
 - the same command hidden after another one, as in `cd app && docker compose up -d`,
-  `echo hi; docker compose up`, `if docker compose up; then ...`, or on a later
-  line of a multi-line call
+  `echo hi; docker compose up`, `if docker compose up; then ...`, `echo x |&
+  docker compose up`, or on a later line of a multi-line call; in a process
+  substitution, `<(...)` or `>(...)`; or behind a redirect written first,
+  as in `>| log docker compose up -d` or `&>> log docker compose up -d`
 - the same command behind `VAR=x` or a program that runs it, with that
-  program's own options: `sudo`, `env`, `timeout`, `nice`, `nohup`, `setsid`,
-  `stdbuf`, `command`, `exec`, `time` and `xargs`
+  program's own options: `sudo`, `doas`, `env` (and the words of an `env -S
+  '...'` string), `timeout`, `nice`, `nohup`, `setsid`, `stdbuf`, `command`,
+  `coproc`, `exec`, `time`, `xargs` and `watch -x`, and after find's `-exec`,
+  `-execdir`, `-ok` or `-okdir`
 - the same command in a string a shell runs: `bash -c '...'` (and `sh`, `zsh`,
-  `dash`, `ksh`) or `eval '...'`
+  `dash`, `ksh`), `eval '...'`, `su -c '...'` or `watch '...'`, and in a heredoc
+  fed to a shell: `bash <<EOF`, `sudo bash <<EOF` or `cat <<EOF | bash`
 
 It allows:
 
@@ -46,8 +51,8 @@ It allows:
 - `docker start` and `docker container start`: they start a container that
   already exists and recreate nothing, so a stop, restore, start sequence
   can finish
-- text that only mentions the command: a commit message, a heredoc body, a
-  quoted string, a `grep` pattern
+- text that only mentions the command: a commit message, a heredoc body
+  that no shell reads, a quoted string, a `grep` pattern
 
 A denial tells the agent why, and gives it the scoped command that would work.
 
@@ -57,20 +62,26 @@ It does not catch everything. These are allowed today:
   unless `.claude/guards.json` lists that file (see below)
 - `docker stop`, `docker kill`, `docker restart` and `docker rm -f` on a
   container by name: outside compose, only `run` and `create` are guarded
-- a command behind a program the list above does not name, such as `doas`,
-  `ionice` or `flock`
+- a command behind a program the list above does not name, such as
+  `runuser`, `ionice` or `flock`
 - a command inside a string another program runs, such as `ssh host '...'`,
-  `env -S '...'`, a script file, a heredoc fed to a shell, or `"$(...)"`
+  a script file, text piped into a shell (`echo '...' | bash`), or `"$(...)"`
   inside double quotes
+- a command on a line before a quote that is never closed: the guard cannot
+  read the call, so it allows it, while bash runs the lines before the
+  broken one
 - commands you run yourself: it sees only the agent's Bash calls
 
-And it denies two correct forms:
+And it denies three correct forms:
 
 - `-p` and `-f` after the subcommand, as in `docker compose up -d -p x -f
   local.yml`. Compose accepts that, but after the subcommand `-p` and `-f` can
   mean other things (`run -p` publishes a port, `rm -f` forces), so the guard
   reads them only before it. Write them first.
 - `docker compose --dry-run up`, which changes nothing.
+- a heredoc whose body names such a command, on a line that runs a shell
+  which does not read it as commands, as in `bash script.sh <<EOF`: the
+  guard reads the body of any heredoc on a line that runs a shell.
 
 ## Install with the plugin
 
@@ -98,7 +109,11 @@ Requires `python3` (3.8 or newer) for this guard alone. No packages. The
 other guards, and so the plugin and `examples/settings.json`, need 3.9.
 
 1. Copy [`guards/compose_guard.py`](../guards/compose_guard.py) to
-   `.claude/hooks/compose_guard.py` in your project.
+   `.claude/hooks/compose_guard.py` in your project. A project that pins
+   the file at a release, as one made from the Buildforge Kit does, takes
+   each new release with `python3 scripts/shared_checks.py update
+   compose_guard <release>`, never by a copy or an edit by hand: the pin
+   refuses a file that is not its release byte for byte.
 2. Add this hook entry to the project's `.claude/settings.json`. If the file
    already has a `hooks` key, add the `PreToolUse` item to it.
 
@@ -172,7 +187,8 @@ applies. The file is read from the project root that Claude Code names in
 
 It never blocks work because of its own trouble. If the input cannot be read,
 or anything goes wrong inside the guard, the command is allowed. So is a
-command nested more than 8 `bash -c` or `eval` strings deep.
+command nested more than 8 deep in `bash -c`, `eval`, `su -c` or `watch`
+strings, or in commands that `watch -x` or find's `-exec` run.
 
 Each hook command, the plugin's too, ends in `|| true`, so a guard file that
 is gone lets every call through. Without it, `python3` exits 2 on a missing
