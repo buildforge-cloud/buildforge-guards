@@ -1,7 +1,5 @@
 # buildforge-guards
 
-This guard pack is one part of the [Buildforge Kit](https://buildforge.cloud/kit).
-
 Claude Code guards: hooks that stop an AI agent from hurting live systems or
 wasting tokens, and a nudge that asks it to turn a lesson into code. Each
 guard is one Python file, standard library only, with its own tests. Each has

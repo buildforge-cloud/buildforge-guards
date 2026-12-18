@@ -28,7 +28,11 @@ lines and a link per page.
   reads Bash calls imports it from its own folder, as push_guard,
   context_guard and memory_nudge do (memory_nudge to read the files a Bash
   call writes), so each one's install steps name both files. Copied without it, such a guard
-  allows every call and says why on stderr. It also holds git's own options
+  allows every call and says why on stderr. compose_guard imports nothing:
+  a project pins it as one file at a release, so a shell form it needs is
+  written into it, with its own tests, even where shellparse reads it too.
+  Its docstring and page say to move a pinned copy with `shared_checks.py
+  update compose_guard <release>`, never by a copy. shellparse also holds git's own options
   (`GIT_TAKES`, `git_verb()`): one table for every guard that reads git, never
   a copy in a guard. `guards/claude_tmp.py` is no hook either: it gives Claude
   Code's scratchpad roots to a hook of your own that calls
