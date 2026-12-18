@@ -400,3 +400,17 @@ repo is posted on the issue as Question 1, option A.
   The guard cannot read the call, so it fails open, while bash runs the
   lines before the broken one. The page names it under "allowed today".
 - Plugin 0.7.0. The release is tagged after the merge.
+
+## 2026-12-18 -- the README drops the kit link (#27)
+
+The kit's sign-up test has ended and its page is gone, so the README no
+longer says the pack is one part of the kit, nor links it. The rest of the
+README is unchanged.
+
+- `tests/test_public.py`: the `KIT` exception is gone, so a link off this
+  repo is refused on every page, the README included. The scan of the pages
+  went red on the README's link before the line was cut. The two tests of
+  the exception and the one that wanted the link are replaced by one that
+  says the README has no exception. It went red with the exception put back.
+- `changes.d/25.md` is folded into CLAUDE.md's "The shell reader".
+- Plugin 0.7.1. No guard changed. The release is tagged after the merge.
