@@ -74,12 +74,9 @@ It does not catch everything. These are allowed today:
   a script file, text piped into a shell (`echo '...' | bash`), a command in
   backticks, or a `$(...)` inside double quotes or in a heredoc body that no
   shell reads (bash runs it as it fills the body in)
-- a command on a line before a quote that is never closed: the guard cannot
-  read the call, so it allows it, while bash runs the lines before the
-  broken one
 - commands you run yourself: it sees only the agent's Bash calls
 
-And it denies three correct forms:
+And it denies four harmless forms:
 
 - `-p` and `-f` after the subcommand, as in `docker compose up -d -p x -f
   local.yml`. Compose accepts that, but after the subcommand `-p` and `-f` can
@@ -92,6 +89,9 @@ And it denies three correct forms:
   in its own pipeline or later on its line, where a file it wrote may be run.
   With a `( )`, a loop, an `if` or a `&` on that line, an earlier shell counts
   too.
+- a call with a quote or a heredoc that never ends, when one of its lines is
+  such a command by itself. The guard cannot tell there what is text, and bash
+  runs the lines before the broken one.
 
 ## Install with the plugin
 
@@ -199,7 +199,8 @@ It never blocks work because of its own trouble. If the input cannot be read,
 or anything goes wrong inside the guard, the command is allowed. So is a
 command nested more than 8 deep in `bash -c`, `eval`, `su -c` or `watch`
 strings, heredocs fed to a shell, or commands that `watch -x` or find's
-`-exec` run.
+`-exec` run. A call it cannot read to its end is read as far as it goes, then
+line by line, and denied only for such a command it finds there.
 
 Each hook command, the plugin's too, ends in `|| true`, so a guard file that
 is gone lets every call through. Without it, `python3` exits 2 on a missing

@@ -564,7 +564,7 @@ MISREAD = {
     "a # right after a quoted string": "echo 'a'#b && PHRASE -d",
     "a later line in ( ( ), which is no arithmetic": "((ls) && ls x\nPHRASE -d)",
     "a shift after ( ) in $(( ))": "echo $(( (1)+(2) <<n ))\nPHRASE -d",
-    # bash refuses this one; zsh and sh run it.
+    # bash refuses this one; zsh and sh run it, and only reading by line sees it.
     "a line after an apostrophe in \"${ }\"": "echo \"${x:-it's}\"\nPHRASE -d",
     # A $( ) or a backtick in double quotes reads commands, so a heredoc in
     # it is one, and the open quote in its body is text.
@@ -579,6 +579,28 @@ MISREAD = {
     "a line after a case in \"$( )\"": "echo \"$(case a in a) ls;; esac)\"\nPHRASE -d",
     "a later line in $( ( ), which is no arithmetic": "echo $((ls); ls x\nPHRASE -d)",
     "a shift after a subscript in a subscript": "a[b[1]<<2]=5\nPHRASE -d",
+    # Found by the second review, each refused by 0.4.0 too.
+    "the word case as an argument in \"$( )\"": "echo \"$(echo fix in case it is in main)\"\nPHRASE -d",
+    "the words `case x in` as arguments in \"$( )\"": "echo \"$(echo case x in y)\"\nPHRASE -d",
+    "a shift in an array literal's subscript": "a=([1<<2]=5)\nPHRASE -d",
+    "a comment right after its backtick": "echo a `# don't`\nPHRASE -d",
+    "a case whose subject is a \"$( )\" with a ;": (
+        "x=\"$(case \"$(true; true)\" in '') cat <<A\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    "a case whose subject is a $( ) with a space": (
+        "x=\"$(case $(echo a b) in *) cat <<A\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    # The guard cannot find the end of these: it then reads line by line.
+    "an end word with an escape in $' '": "cat <<$'\\x41'\nhi\nA\nPHRASE -d",
+    "an escaped end word, then a quote over lines": (
+        "cat <<$'\\x41'\nhi\nA\necho \"a\nb\" && PHRASE -d"),
+    "an escaped quote in an end word, then a quote over lines": (
+        "cat <<$'A\\'B'\nhi\nA'B\necho \"a\nb\" && PHRASE -d"),
+    "an end word with a quote in $' '": "cat <<$'A\\'B'\nhi\nA'B\nPHRASE -d",
+    "an end word with a $( )": "cat <<$(x)\nhi\n$(x)\nPHRASE -d",
+    "a shift in a very long $(( ))": "echo $(( " + "1 + " * 400 + "(1<<2) ))\nPHRASE -d",
+    "a shift in a very long subscript": "a[" + "1 + " * 100 + "(1<<2)]=5\nPHRASE -d",
+    "a line before a quote that never ends": "PHRASE -d\necho 'x",
+    "the end of a quote over lines, before one that never ends": "echo 'a\nb' && PHRASE -d\necho 'x",
+    "two joined lines after an end word it cannot read": "cat <<$(x)\nhi\n$(x)\nPHR\\\nASE -d",
     # bash reads the body of a heredoc in a $( ) that goes on for lines first.
     "a heredoc whose line holds one in \"$( )\"": (
         "cat <<A \"$(cat <<B\nq 'r\nB\n)\"\ndon't\nA\nPHRASE -d"),
@@ -592,6 +614,11 @@ MISREAD = {
     "after a heredoc in a quoted backtick": "echo \"`cat <<A\na \"b\nA\n`\" && PHRASE -d",
     "after a heredoc behind a ( ) in \"$( )\"": "echo \"$( (ls); cat <<A\na \"b\nA\n)\" && PHRASE -d",
 }
+
+# The ones whose end the guard cannot find: only reading by line denies them.
+READ_BY_LINE = {"an end word with a $( )", "a shift in a very long $(( ))", "a shift in a very long subscript",
+                "a line after an apostrophe in \"${ }\"",
+                "a line before a quote that never ends", "two joined lines after an end word it cannot read"}
 
 # ⚠️ 0.4.0 read a heredoc's body as commands when ANY command on its line ran
 # a shell. One that ran, and ended, before the heredoc's own pipeline reads none.
@@ -650,6 +677,17 @@ class TheTextMisreadIn040(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertIsNotNone(self.ask(template), f"{label}: was allowed\n{template}")
 
+    def test_it_is_denied_on_a_line_that_cannot_be_read_alone(self):
+        """A call the guard loses its place in is read line by line. Here that
+        finds nothing, so the guard must have kept its place."""
+        for label, template in MISREAD.items():
+            if label in READ_BY_LINE:
+                continue
+            for shape in (template.replace("PHRASE", "echo \"a\nb\" && PHRASE"),
+                          template.replace("SE -d", "SE -d \"a\nb\"")):
+                with self.subTest(label=label, shape=shape):
+                    self.assertIsNotNone(self.ask(shape), f"{label}: was allowed\n{shape}")
+
     def test_the_same_text_with_no_compose_command_is_allowed(self):
         for label, template in MISREAD.items():
             with self.subTest(label=label):
@@ -679,12 +717,26 @@ class TheTextMisreadIn040(unittest.TestCase):
                          cwd=ROOT, project=None)
         self.assertEqual((answer_of(done) or {}).get("permissionDecision"), "deny")
 
-    def test_a_call_full_of_open_parentheses_is_answered_in_time(self):
-        """⚠️ Each `((` looked for its end to the call's end: 48 s for this one,
-        and a hook that times out lets the call through."""
-        done = run_guard({"tool_input": {"command": "((" * 10_000 + "\ndocker compose up -d"}},
-                         cwd=ROOT, project=None)
-        self.assertEqual((answer_of(done) or {}).get("permissionDecision"), "deny")
+    def test_a_call_full_of_open_parts_is_answered_in_time(self):
+        """⚠️ A hook that times out lets the call through. Each `((` looked for
+        its end to the call's end (48 s), and each heredoc in a `$( )` read all
+        of the line before it, once per heredoc on it (56 s)."""
+        for text in ("((" * 10_000, "echo " + "$(cat <<A\nx\nA\n) " * 400):
+            with self.subTest(text=text[:20]):
+                done = run_guard({"tool_input": {"command": text + "\ndocker compose up -d"}},
+                                 cwd=ROOT, project=None)
+                self.assertEqual((answer_of(done) or {}).get("permissionDecision"), "deny")
+
+    def test_a_heredoc_after_a_case_is_data(self):
+        """The guard finds the end of these, so no line is judged alone."""
+        for line in ("case a in a) ls;; esac", "echo in case x in y", "x=$(case a in a) ls;; esac)"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line + "\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied\n{line}")
+
+    def test_a_call_that_never_ends_is_read_by_line_and_text_stays_text(self):
+        for template in ("echo 'PHRASE\nx", "echo hi 'a\n# PHRASE", "cat <<A\nsay PHRASE\n"):
+            with self.subTest(template=template):
+                self.assertIsNone(self.ask(template), f"was denied\n{template}")
 
     def test_a_heredoc_after_a_shell_that_has_ended_is_data(self):
         for label, template in SHELL_BEFORE.items():
