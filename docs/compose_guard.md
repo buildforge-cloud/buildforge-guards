@@ -90,6 +90,8 @@ And it denies three correct forms:
   which does not read it as commands, as in `bash script.sh <<EOF` or `cat
   <<A >notes; bash <<B`: the guard reads a heredoc's body when a shell runs
   in its own pipeline or later on its line, where a file it wrote may be run.
+  With a `( )`, a loop, an `if` or a `&` on that line, an earlier shell counts
+  too.
 
 ## Install with the plugin
 

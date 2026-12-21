@@ -564,9 +564,30 @@ MISREAD = {
     "a # right after a quoted string": "echo 'a'#b && PHRASE -d",
     "a later line in ( ( ), which is no arithmetic": "((ls) && ls x\nPHRASE -d)",
     "a shift after ( ) in $(( ))": "echo $(( (1)+(2) <<n ))\nPHRASE -d",
+    # bash refuses this one; zsh and sh run it.
     "a line after an apostrophe in \"${ }\"": "echo \"${x:-it's}\"\nPHRASE -d",
     # A $( ) or a backtick in double quotes reads commands, so a heredoc in
     # it is one, and the open quote in its body is text.
+    # Found by the self-review: 0.4.0 refused these, the first scan() did not.
+    "a shift in an array's subscript": "a[1<<2]=5\nPHRASE -d",
+    "a shift in $[ ]": "echo $[1<<2]\nPHRASE -d",
+    "a comment in ( ( ), which is no arithmetic": "((ls) # don't\nPHRASE -d)",
+    "a heredoc in ( ( ), which is no arithmetic": "((ls); cat <<A\ndon't\nA\n); PHRASE -d",
+    "a comment that ends at its backtick": "echo \"`ls # x`\"\nPHRASE -d",
+    "a heredoc in a case in \"$( )\"": (
+        "x=\"$(case a in a) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    "a line after a case in \"$( )\"": "echo \"$(case a in a) ls;; esac)\"\nPHRASE -d",
+    "a later line in $( ( ), which is no arithmetic": "echo $((ls); ls x\nPHRASE -d)",
+    "a shift after a subscript in a subscript": "a[b[1]<<2]=5\nPHRASE -d",
+    # bash reads the body of a heredoc in a $( ) that goes on for lines first.
+    "a heredoc whose line holds one in \"$( )\"": (
+        "cat <<A \"$(cat <<B\nq 'r\nB\n)\"\ndon't\nA\nPHRASE -d"),
+    "a heredoc whose line holds one in a backtick": (
+        "cat <<A \"`cat <<B\nq 'r\nB\n`\"\ndon't\nA\nPHRASE -d"),
+    "a heredoc whose line holds one in <( )": (
+        "cat <<A - <(cat <<B\nq 'r\nB\n)\ndon't\nA\nPHRASE -d"),
+    "an end word in $' '": "cat <<$'A'\nhi\nA\nPHRASE -d",
+    "an end word in $\" \"": "cat <<$\"A\"\nhi\nA\nPHRASE -d",
     "after a heredoc in \"$( )\"": "echo \"$(cat <<A\na \"b\nA\n)\" && PHRASE -d",
     "after a heredoc in a quoted backtick": "echo \"`cat <<A\na \"b\nA\n`\" && PHRASE -d",
     "after a heredoc behind a ( ) in \"$( )\"": "echo \"$( (ls); cat <<A\na \"b\nA\n)\" && PHRASE -d",
@@ -595,6 +616,22 @@ SHELL_READS = {
     "a shell in { }": "{ bash; ls; } <<'EOF'\nPHRASE -d\nEOF",
     "a shell in an if": "if bash; then ls; fi <<'EOF'\nPHRASE -d\nEOF",
     "a shell in a function": "f() { bash; }; f <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in a loop opened on an earlier line": "while true\ndo bash; done <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in an if opened on an earlier line": "if true\nthen bash; fi <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in { } opened on an earlier line": "{\nbash; } <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in ( ) opened on an earlier line": "(\nbash; ls) <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in a function opened on an earlier line": "f() {\nbash; }; f <<'EOF'\nPHRASE -d\nEOF",
+    "a shell whose line holds a heredoc in \"$( )\"": (
+        "bash -s <<'A' \"$(cat <<B\nhi\nB\n)\"\nPHRASE -d\nA"),
+    "a shell that runs a <( )": "bash <(cat <<'EOF'\nPHRASE -d\nEOF\n)",
+    "a shell in a for": "for i in 1; do bash; done <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in a case": "case a in a) bash; ls;; esac <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in an else on a later line": "if false; then ls\nelse bash; fi <<'EOF'\nPHRASE -d\nEOF",
+    "a shell given a $( )": "bash -s $(date; pwd) <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in a function in ( )": "f() (bash); f <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in a >( ) that stays open": "exec 3> >(bash); cat <<'EOF' >&3\nPHRASE -d\nEOF",
+    "a shell in the background, fed by a named pipe": (
+        "bash < pipe & cat <<'EOF' > pipe\nPHRASE -d\nEOF"),
     "a shell in the background, fed by its pipe": (
         "coproc bash; cat <<'EOF' >&\"${COPROC[1]}\"\nPHRASE -d\nEOF"),
 }
@@ -627,9 +664,25 @@ class TheTextMisreadIn040(unittest.TestCase):
                 self.assertIn("PHRASE", template)
                 self.assertIsNone(self.ask(template), f"{label}: was denied\n{template}")
 
+    def test_a_heredoc_in_a_substitution_is_data(self):
+        """`$((` closed by no `))` is a `( )` in a `$( )`, and no arithmetic.
+        A heredoc in a `$( )` closed on its own line has its body after it."""
+        for template in ("echo $(cat <<A)\nPHRASE -d\nA",
+                         "echo $((ls); cat <<A\nPHRASE -d\nA\n)",
+                         "((ls); cat <<A\nPHRASE -d\nA\n)"):
+            with self.subTest(template=template):
+                self.assertIsNone(self.ask(template), f"was denied\n{template}")
+
     def test_a_nul_in_the_call_is_answered(self):
         """bash cannot be given one, but JSON can hold it: reading it must end."""
         done = run_guard({"tool_input": {"command": "echo \0 '\0'; docker compose up -d"}},
+                         cwd=ROOT, project=None)
+        self.assertEqual((answer_of(done) or {}).get("permissionDecision"), "deny")
+
+    def test_a_call_full_of_open_parentheses_is_answered_in_time(self):
+        """⚠️ Each `((` looked for its end to the call's end: 48 s for this one,
+        and a hook that times out lets the call through."""
+        done = run_guard({"tool_input": {"command": "((" * 10_000 + "\ndocker compose up -d"}},
                          cwd=ROOT, project=None)
         self.assertEqual((answer_of(done) or {}).get("permissionDecision"), "deny")
 
