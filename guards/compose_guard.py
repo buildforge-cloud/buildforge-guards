@@ -293,6 +293,7 @@ JOINED = 4096  # how much of the lines a backslash joins to a heredoc's line is 
 END = r"(?=[\s;&|()<>]|$)"  # a word's
 RESERVED = re.compile(r"(?:case|select|function|\[\[|if|then|elif|else|fi|while|until|for|do|done|esac|time|coproc|-p|--|[!{}])"
                       + END)
+BASH_ONLY = {"select", "function", "[[", "time", "coproc"}  # to sh these are plain words
 # After one of these: what the next word may be, and the one after that. After
 # any other RESERVED word a command starts (`time -p` too).
 AFTER = {"case": (ARGUMENT, IN), "for": (ARGUMENT, COMMAND), "select": (ARGUMENT, COMMAND),
@@ -330,7 +331,7 @@ def other_readings(command: str) -> list[dict[str, bool]]:
     """scan()'s options for each other reading this call may have."""
     command = command.replace("\\\n", "")
     readings = []
-    if any(sign in command for sign in ("<<", "[", "$'", "((")):
+    if any(sign in command for sign in ("<<", "[", "$'", "((", "case")):
         readings.append({"sh": True})
     if "!(" in command or "=(" in command or ("${" in command and "'" in command):
         readings.append({"bash": True})
@@ -477,8 +478,9 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
 
     The other three options each ask for one of the other_readings():
 
-    - `sh` has no subscript, `$'...'`, `$[` or `((`. It ends no heredoc at `EOF)`
-      (see heredoc_body), and gives one in a `$(cat <<A)` no body at all.
+    - `sh` has no subscript, `$'...'`, `$[` or `((`, and `time` or `[[` is a
+      plain word there. It ends no heredoc at `EOF)` (see heredoc_body), and
+      gives one in a `$(cat <<A)` no body at all.
     - `bash` quotes with a `'` in a `"${...}"` too, may take `!(a|b)` for a
       pattern, and drops the line on which an array literal is broken.
     - `whole` reads each `$(...)` as one `$`, among a command's words too: the
@@ -570,7 +572,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
                 word = here.state
                 if word == COMMAND and (opened := RESERVED.match(command, at)):
                     reserved = opened[0]
-                if bash and command.startswith("!(", at):
+                if (sh and reserved in BASH_ONLY) or (bash and command.startswith("!(", at)):
                     reserved = ""
                 if reserved in AFTER:
                     here.state, here.later = AFTER[reserved]

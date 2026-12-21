@@ -796,10 +796,15 @@ MISREAD = {
     "a body owed to a $( ), in a (( ))": "((1+$(cat <<A)\n1\"\nA\n))\nPHRASE -d",
     "a body owed to a $( ), in a $[ ]": "echo $[1+$(cat <<A)\n1\"\nA\n]\nPHRASE -d",
     "a body owed to a $( ), in quotes": "echo \"$(cat <<A)\n1\"\nA\n\"\nPHRASE -d",
+    "a body owed to a $( ), before a $( ) that is owed none": "echo \"$(cat <<A) $(ls)\n1\"\nA\n\"\nPHRASE -d",
     "a body owed to a $( ) there, another after it": "cat <<B; echo ${x:-$(cat <<A)\n1\"\nA\n}\n1\"\nB\nPHRASE -d",
     "a body owed to a $( ), in a $(( )) that its end line ends": "echo $((1+$(cat <<A)\n1\"\nA))\nPHRASE -d",
     "a body owed to a $( ), in a ( ) that its end line ends": "(echo $(cat <<A)\n1\"\nA)\nPHRASE -d",
     "a body owed to a $( ), in quotes that its end line ends": "echo \"$(cat <<A)\n1\"\nA)\"\nPHRASE -d",
+    # To sh these are plain words, and the `case` after one is too; to bash the call ends well.
+    **{f"a case after a {word}, a plain word in sh": f"x=\"$({word} case a in a)\"; PHRASE -d; echo \" ;; esac)\""
+       for word in ("time", "time -p", "select i do", "coproc", "function f")},
+    "a case after a [[ that ends at a ; in sh": "x=\"$([[ a; case b in b) echo \";; esac)\"; PHRASE -d; echo \")\";; esac)\"",
     "a (( )) after a ( )": "(ls); ((1<<2))\nPHRASE -d",
     "a (( )) that sh reads as two ( )": "((cat <<'A'\ndon't\nA\n))\nPHRASE -d",
     "a ' in a $(( )), which sh reads as text": "echo $((1 # don't\n)) | ls\nPHRASE -d",
@@ -1062,6 +1067,7 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "echo \\; case x in y", "echo \\( case x in y", "echo " + " " * 30 + "case x in y",
                      "ls > f case x in y", ">f case x in y", "ls >&2 case x in y", "x=1 case x in y", "a=(1) echo case x in y",
                      "a=(\ncase x in y\n)", "a=(1\n2) case x in y", "ls @(a|b) case x in y", "echo $(ls;) case x in y",
+                     "echo ${x:-$(cat <<B)\n1\nB\n} case x in y",
                      "shopt -s extglob\necho @(a|case x in y)"):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line + "\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied\n{line}")
