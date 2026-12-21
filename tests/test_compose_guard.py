@@ -1060,8 +1060,9 @@ class TheTextMisreadIn040(unittest.TestCase):
                      # `$$` could be read as one variable or as two.
                      "$" * 40 + "/a", "$(a)" * 40 + "/a",
                      # Braces: many open, many in each other, and 2 ** 40 words from one.
-                     "echo " + "{" * 50_000 + ",", "echo " + "{a," * 5_000 + "b" + "}" * 5_000, "echo " + "{a,b}" * 40,
+                     "echo " + "{" * 50_000 + ",", "echo " + "{a," * 5_000 + "b" + "}" * 5_000, "echo " + "{a,b}" * 40, "echo " + ("{a,b}" * 8 + " ") * 1_400,
                      "echo " + ("{" + "a," * 10_000 + "}") * 2, "echo " + ("{a," * 40 + "b" + "}" * 40 + " ") * 300,
+                     ("sh" + "{a,b}" * 14 + " <<A\nx\nA\n") * 1_500, "$x -E " * 9_000, "$x -exec $x -E " * 4_000,
                      "echo " + "{a,b}{c,d}{e,f} " * 4_000, "echo " + "{a," * 20_000):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
@@ -1179,17 +1180,23 @@ class TheTextMisreadIn040(unittest.TestCase):
         """`$SUDO -E cmd`: the `-E` is no program, but an option of what the variable holds."""
         for line in ("$SUDO -E PHRASE -d", "$SUDO -E -H PHRASE -d", "$SUDO -u root PHRASE -d", "$SUDO -Eu root -- PHRASE -d",
                      "\"$SUDO\" -E PHRASE -d", "${SUDO} -E PHRASE -d", "${SUDO:-sudo} -E PHRASE -d", "$(which sudo) -E PHRASE -d",
-                     "`which sudo` -E PHRASE -d", "cd app && $SUDO -n PHRASE -d", "$SUDO -E A=1 PHRASE -d", "$SUDO -E $NICE PHRASE -d",
+                     "`which sudo` -E PHRASE -d", "cd app && $SUDO -n PHRASE -d", "$SUDO --preserve-env=PATH PHRASE -d", "$SUDO -E A=1 PHRASE -d", "$SUDO -E $NICE PHRASE -d",
                      "sudo $OPTS -u root PHRASE -d", "sudo A=1 -E PHRASE -d", "$SUDO -E timeout 60 PHRASE -d", "$SUDO -E $HOME/bin/PHRASE -d",
                      "$SUDO -E docker run nginx", "$SUDO -E docker-compose up -d", "$SUDO -E bash -c 'PHRASE -d'",
                      "$SUDO -E bash <<'A'\nPHRASE -d\nA", "$SUDO -E bash <<< 'PHRASE -d'", "bash -c '$SUDO -E PHRASE -d'",
-                     # What stands after a variable may be the rest of a find too.
-                     "$FIND -name x -exec PHRASE -d \\;", "find . ! $x -exec PHRASE -d \\;"):
+                     # What stands after a variable may be the rest of a find too, or of a shell.
+                     "$FIND -name x -exec PHRASE -d \\;", "find . ! $x -exec PHRASE -d \\;", "$FIND . -name x -exec PHRASE -d \\;",
+                     "$SHELL -c 'PHRASE -d'", "sudo $SHELL -lc 'PHRASE -d'", "\"$SHELL\" -euo pipefail -c 'PHRASE -d'",
+                     # Or a wrapper's that is named: its own options.
+                     "nice $N -n 5 PHRASE -d", "timeout $T -k 5 60 PHRASE -d", "ls | xargs $X -n 1 PHRASE -d", "nice $N -n 5 bash <<'A'\nPHRASE -d\nA",
+                     "timeout 60 $SUDO -E PHRASE -d", "nice $SUDO -u root PHRASE -d", "sudo A=1 -i <<'A'\nPHRASE -d\nA"):
             with self.subTest(line=line):
                 self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
         for line in ("$SUDO -E ls", "$SUDO -E", "$SUDO -E docker compose ps", "$SUDO -E echo PHRASE", "$SUDO -u docker compose up",
                      "$SUDO -E docker compose -p x-localtest -f docker-compose.local.yml up -d", "$SUDO -E 'PHRASE'",
-                     "$GREP -rn 'PHRASE' docs", "$SUDO -E cat <<'A'\nPHRASE -d\nA", "find . ! -name PHRASE"):
+                     "$GREP -rn 'PHRASE' docs", "$NPM --prefix docker run build", "$PY -m docker run",
+                     "$SHELL -c 'echo PHRASE'", "$GIT commit -F - <<'A'\nPHRASE -d\nA", "$GIT -C x commit -F - <<'A'\nPHRASE -d\nA", "$FIND . -exec ls PHRASE \\;",
+                     "A=1 ./x -exec PHRASE", "$SUDO -E cat <<'A'\nPHRASE -d\nA", "find . ! -name PHRASE"):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line), f"was denied\n{line}")
 
@@ -1203,7 +1210,10 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "$(true){,} PHRASE -d", "`true`{,} PHRASE -d", "${x}{,} PHRASE -d", "\"$x\"{,} PHRASE -d", "cd app;$x{,} PHRASE -d",
                      "sudo $x{,} PHRASE -d", "$x{,} docker run nginx", "x=\"$($x{,} PHRASE -d)\"", "bash -c '{docker,compose,up}'",
                      "eval {docker,compose,up}", "find . -exec {docker,compose,up} \\;", "$x{,} bash <<'A'\nPHRASE -d\nA",
-                     "{sudo,bash} <<'A'\nPHRASE -d\nA", "cat <<'A' |\nPHRASE -d\nA\n{sudo,bash}", "docker compose >f{,} up", "{docker,compose}>f up", "{docker,\\\ncompose} up"):
+                     "{sudo,bash} <<'A'\nPHRASE -d\nA", "cat <<'A' |\nPHRASE -d\nA\n{sudo,bash}",
+                     "{bas,-}h <<'A'\nPHRASE -d\nA", "cat <<'A' |\nPHRASE -d\nA\n{bas,-}h",
+                     # A word that gives very many leaves the ones after it theirs.
+                     "echo " + "{a,b}" * 14 + "; docker compose {up,-d}", "docker compose >f{,} up", "{docker,compose}>f up", "{docker,\\\ncompose} up"):
             with self.subTest(line=line):
                 self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
         for line in ("echo {a,b}", "cp x{,.bak}", "echo {docker,compose,up}", "echo {do,docker} compose ps", "mkdir -p {docker,compose}/up",
