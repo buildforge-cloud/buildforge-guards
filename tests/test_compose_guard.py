@@ -907,7 +907,9 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "a=(" + "[ 'a " * 5000, "case x in " * 5000, "cat " + "<<$(a" * 4000, "cat " + "<<$[a " * 10_000,
                      "echo " + "\"$(cat <<A\nx\nA)\" " * 4000, "echo " + "`cat <<A\nx\nA` " * 4000,
                      "echo 'a\n" + "ls # \\\n" * 4000, "echo " + "\"$((\" " * 5000,
-                     "echo `echo " + "\\`a\\` bbbbb " * 3500 + "`"):
+                     "echo `echo " + "\\`a\\` bbbbb " * 3500 + "`",
+                     # The walk stepped back here to a backtick it had passed, for ever.
+                     "echo `cat <a=(<A\nx` # b"):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 done = run_guard({"tool_input": {"command": text + "\ndocker compose up -d"}},

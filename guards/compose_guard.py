@@ -427,13 +427,19 @@ def scan(command: str, glued: bool = True) -> tuple[str, list[str], bool]:
     outer: list[tuple[int, int | None, bool]] = []  # the three, around each of them
     redirected = False  # the next word is the file a redirect names
 
+    def limit() -> int:
+        """Where what is read at `at` must end (see `rest`). ⚠️ Never before `at`:
+        a closing backtick the walk went past, in an `a=(` still open, sent it
+        back to that place for ever."""
+        return rest[-1] if rest[-1] >= at else len(command)
+
     def substitute(closer: str) -> None:
         nonlocal state, later, testing, redirected
         inside.append(closer)
         ends.append([])
         line_start.append(line_start[-1])
-        closing = BACKTICK.search(command, at + 1, rest[-1]) if closer == "`" else None
-        rest.append(closing.end() - 1 if closing else rest[-1])
+        closing = BACKTICK.search(command, at + 1, limit()) if closer == "`" else None
+        rest.append(closing.end() - 1 if closing else limit())
         outer.append((state, later, testing))
         state, later, testing = COMMAND, None, False
         redirected = False  # the `<` of a `<(` is no redirect
@@ -519,14 +525,14 @@ def scan(command: str, glued: bool = True) -> tuple[str, list[str], bool]:
             before = ""
             continue
         if char == "#" and starts_word and where != "@)":
-            at = min(line_end(command, at), rest[-1])
+            at = min(line_end(command, at), limit())
             continue
         if char == "\n" and reads:
             at += 1
             if ends[-1]:
                 bodies = []
                 for end, tabs in ends[-1]:
-                    body, at, met = heredoc_body(command, at, rest[-1], end, tabs, glued and "$)" in inside)
+                    body, at, met = heredoc_body(command, at, limit(), end, tabs, glued and "$)" in inside)
                     bodies.append(body)
                     ended = ended and met
                 line = "".join(out[line_start[-1]:])
@@ -602,7 +608,7 @@ def scan(command: str, glued: bool = True) -> tuple[str, list[str], bool]:
             state, later = COMMAND, None
         elif reads and command.startswith("<<<", at):
             piece = "<<<"
-        elif reads and (heredoc := HEREDOC.match(command, at, rest[-1])):
+        elif reads and (heredoc := HEREDOC.match(command, at, limit())):
             ends[-1].append((end_word(heredoc[2]), bool(heredoc[1])))
             out.append("<<" + MARK + " ")  # its end word is no word of the command
             at = heredoc.end()
