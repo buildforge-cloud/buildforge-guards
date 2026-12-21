@@ -70,7 +70,7 @@ lines and a link per page.
   git tracks for the shape of one (an e-mail or IP address, a home folder,
   another repo of the owner, a role of our way of working, another repo's
   ticket), and each page for an issue link, a link that does not open, or a
-  link off this repo: the README's link to the kit (`KIT`) is the one
-  allowed. It holds shapes, never names, and skips itself. Where a shape
-  finds no name of ours, narrow the rule with a pair test, not the file.
+  link off this repo, the README's too. It holds shapes, never names, and
+  skips itself. Where a shape finds no name of ours, narrow the rule with a
+  pair test, not the file.
   This repo's own issue numbers are allowed.
