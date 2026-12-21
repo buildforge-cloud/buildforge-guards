@@ -718,6 +718,7 @@ MISREAD = {
     "a # right after an array literal": "a=(b)#1 && PHRASE -d",
     "a # that starts a choice in a @( )": "[[ '#b' == @(a|#b) ]] && PHRASE -d",
     "a # that starts a choice in a [[ ]]": "[[ '#b' =~ (a|#b) ]] && PHRASE -d",
+    "a heredoc in backticks with no line at all": "echo `cat <<A\n`\nPHRASE -d",
     "a comment that ends at a backtick after an escaped backslash": "echo `ls # C:\\\\` && PHRASE -d",
     "a heredoc that ends at a backtick after an escaped backslash": "echo `cat <<A\nx\\\\`\nPHRASE -d",
     "a # right after a @( )": "shopt -s extglob\necho @(a)#1 && PHRASE -d",
@@ -932,6 +933,38 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "shopt -s extglob\necho @(a|case x in y)"):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line + "\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied\n{line}")
+
+    def test_the_sign_of_a_redirect_starts_no_command(self):
+        """The `&` of `2>&1` or `&>f` and the `|` of `>|f` end nothing, so the
+        word after the file is an argument still, never an assignment."""
+        for sign in ("2>&1", ">&2", "2>&-", "<&0", ">& f", "&>f", "&>>f", ">|f"):
+            for line in (f"eval {sign} b=${{x:-a; PHRASE -d}}", f"echo a {sign} x[1; PHRASE -d; y[2]=3"):
+                with self.subTest(line=line):
+                    self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("ls >f & a[1<<2]=5", "ls >f || a[1<<2]=5", "ls >f | a[1<<2]=5", "2>&1 a[1<<2]=5",
+                     "ls \"f\"; a[1<<2]=5", "ls $(ls)| a[1<<2]=5"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line + "\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied\n{line}")
+
+    def test_an_element_that_is_given_no_value_is_no_assignment(self):
+        """`a[0]` alone is a command, so an `a[` after it opens no subscript."""
+        for word in ("a[0]", "a[0]x", "b=1 a[0]", "a[b[0]=1]"):
+            with self.subTest(word=word):
+                self.assertIsNotNone(self.ask(f"{word} a[ ; PHRASE -d ; ]=1"), f"was allowed after {word}")
+        for word in ("a[0]=1", "a[0]+=1", "a[b[0]]=1", "a[$(ls)]=1", "b=$[1]"):
+            with self.subTest(word=word):
+                self.assertIsNone(self.ask(f"{word} a[1<<2]=5\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied after {word}")
+
+    def test_a_parenthesis_glued_to_its_keyword_groups_commands(self):
+        """`then(ls # don't` holds a comment; `@(a|#b)` holds none."""
+        for before, after in (("if true; then", "; fi"), ("for i in 1; do", "; done"), ("if false; then ls; else", "; fi"),
+                              ("if false; then ls; elif", "; then ls; fi"), ("if", "; then ls; fi"), ("while", "; do break; done"),
+                              ("until", "; do break; done"), ("!", ""), ("time", ""), ("{", "; }"), ("coproc", "")):
+            with self.subTest(before=before):
+                self.assertIsNotNone(self.ask(f"{before}(ls # don't\n){after}\nx=\"a\nb\" PHRASE -d"), f"was allowed after {before}(")
+        self.assertIsNotNone(self.ask("x=\"$(for((i=0;i<1;i++)) do case a in a) cat <<'A'\ndon't \"\nA\n;; esac; done)\""
+                                      "\nx=\"a\nb\" PHRASE -d"), "was allowed after a `for((`")
+        self.assertIsNone(self.ask("ls @(a|#b) then@(a|#b)\ngit commit -F - <<'A'\nPHRASE -d\nA"))
 
     def test_a_heredoc_whose_end_word_is_glued_is_data(self):
         for label, template in {**GLUED, **NOT_THE_END}.items():

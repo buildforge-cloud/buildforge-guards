@@ -299,10 +299,10 @@ PARENTHESIS = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|[()]""", re.DOTALL)
 # 0.4.1 the text just before it was looked at, so `echo to do case x in y`
 # opened a case.
 ARGUMENT, ASSIGNMENT, COMMAND, IN = range(4)
-ASSIGNS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\+?=|\[)")
+ASSIGNS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")  # `a[0]=x` is one from its `]` on
 END = r"(?=[\s;&|()<>`]|\\\n|$)"  # a word's; a backslash-newline is none of it
-RESERVED = re.compile(r"(?:case|for|select|function|coproc|\[\[)(?=\s|\\\n)|"
-                      r"(?:if|then|elif|else|fi|while|until|do|done|esac|time|-p|--|[!{}])" + END)
+RESERVED = re.compile(r"(?:case|select|function|\[\[)(?=\s|\\\n)|"
+                      r"(?:if|then|elif|else|fi|while|until|for|do|done|esac|time|coproc|-p|--|[!{}])" + END)
 # After one of these: what the next word may be, and the one after that. After
 # any other RESERVED word a command starts (`time -p` too).
 AFTER = {"case": (ARGUMENT, IN), "for": (ARGUMENT, COMMAND), "select": (ARGUMENT, COMMAND),
@@ -384,9 +384,10 @@ def scan(command: str, glued: bool = True) -> tuple[str, list[str], bool]:
     `printf 'a <<\\n'` opened a heredoc that never ended, and the commands
     after it went with its body, unread. `inside` holds what is open, inner
     last, each named by what closes it: `"`, a backtick, `)` for `(`, `=)`
-    for the `(` of `a=(`, `@)` for that of `@(a|b)`, `$)` for `$(`, `<(` and `>(`, `esac` for `case`, whose `)` closes nothing, `}` for `${`,
-    `"}` for a `${` in double quotes, where `'` quotes nothing to sh and shlex
-    (bash differs), `]` for `$[` and `a[`, and, twice, `))` for `((` and `$))`
+    for the `(` of `a=(`, `@)` for that of `@(a|b)`, `$)` for `$(`, `<(` and
+    `>(`, `esac` for `case`, whose `)` closes nothing, `}` for `${`, `"}` for
+    a `${` in double quotes, where `'` quotes nothing to sh and shlex
+    (bash differs), `]` for `$[`, `=]` for `a[`, and, twice, `))` for `((` and `$))`
     for `$((`. A `$(` in double quotes reads commands again: `"$(cat <<'MSG'`
     does open a heredoc. `state` is what the next word may be (see COMMAND),
     and `later` the one after it, when that is known.
@@ -556,12 +557,12 @@ def scan(command: str, glued: bool = True) -> tuple[str, list[str], bool]:
         elif reads and command.startswith("((", at) and is_arithmetic(at + 2):
             piece = "(("
             inside += ["))", "))"]
-        elif command.startswith("$[", at) or (char == "[" and where == "]"):
+        elif command.startswith("$[", at) or (char == "[" and where in ("]", "=]")):
             piece = "$[" if char == "$" else "["
             inside.append("]")
         elif (word != ARGUMENT or (starts_word and where == "=)")) and (opened_by := subscript()):
             piece = opened_by
-            inside.append("]")
+            inside.append("=]")
         elif reserved == "case":
             piece = "case"
             inside.append("esac")
@@ -588,13 +589,15 @@ def scan(command: str, glued: bool = True) -> tuple[str, list[str], bool]:
         elif char == "(" and where in ("))", "$))"):
             inside.append(where)
         elif char == "(" and reads:
-            groups = not testing and (starts_word or FUNCTION.match(command, at))
+            # Its own word, after a keyword (`then(ls)`), or a function's `()`.
+            groups = not testing and (starts_word or state == COMMAND or FUNCTION.match(command, at))
             inside.append("=)" if before == "=" else ")" if groups else "@)")
         elif char == ")" and where == "$)":
             end_substitution()
         elif char in ")]}" and where in (char, char * 2, "$" + char * 2, '"' + char, "=" + char, "@" + char):
             inside.pop()
-            state = {")": COMMAND, "=)": ASSIGNMENT, "@)": ARGUMENT}.get(where, state)
+            assigned = ASSIGNMENT if command.startswith(("=", "+="), at + 1) else ARGUMENT  # `a[0]` alone is a command
+            state = {")": COMMAND, "=)": ASSIGNMENT, "@)": ARGUMENT, "=]": assigned}.get(where, state)
         elif char == ")" and where == "esac":
             state, later = COMMAND, None
         elif reads and command.startswith("<<<", at):
@@ -607,9 +610,9 @@ def scan(command: str, glued: bool = True) -> tuple[str, list[str], bool]:
             continue
         if reads and char in "<>":
             redirected = True
-        elif reads and char in ";&|":
-            state, later = COMMAND, None
-        if (where == "]" or (where == "}" and state == ASSIGNMENT)) and char in WORD_START:
+        elif reads and char in ";&|" and not (before != "" and before in "<>") and not command.startswith("&>", at):
+            state, later = COMMAND, None  # but not for the sign in `2>&1`, `>|f` or `&>f`
+        if (where in ("]", "=]") or (where == "}" and state == ASSIGNMENT)) and char in WORD_START:
             piece = "_"  # nothing in `a[1 << 2]=` or `b=${x:-a b}` ends its word
         out.append(piece)
         at += len(piece.lstrip(MARK))
