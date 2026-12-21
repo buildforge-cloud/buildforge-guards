@@ -21,8 +21,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "guards" / "compose_guard.py"
@@ -30,6 +32,7 @@ PAGE = ROOT / "docs" / "compose_guard.md"
 
 sys.path.insert(0, str(GUARD.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # support.py
+import compose_guard  # noqa: E402
 from compose_guard import verdict  # noqa: E402
 from support import LIMIT, answer_of, run_guard as run_hook  # noqa: E402
 
@@ -621,11 +624,87 @@ MISREAD = {
     "after a heredoc in \"$( )\"": "echo \"$(cat <<A\na \"b\nA\n)\" && PHRASE -d",
     "after a heredoc in a quoted backtick": "echo \"`cat <<A\na \"b\nA\n`\" && PHRASE -d",
     "after a heredoc behind a ( ) in \"$( )\"": "echo \"$( (ls); cat <<A\na \"b\nA\n)\" && PHRASE -d",
+    # 0.4.1 allowed each of these, and 0.4.0 refused it, but for those marked.
+    # LOST is a call the guard loses its place in, so each line is judged alone.
+    "an escaped backslash after an end word with a $( )": "cat <<$(x)\nhi\n$(x)\necho C:\\\\\nPHRASE -d",
+    "a line after an escaped backslash": "LOSTecho C:\\\\\nPHRASE -d",
+    "a line after two escaped backslashes": "LOSTecho C:\\\\\\\\\nPHRASE -d",
+    "a line after a comment that ends in a backslash": "LOSTls # C:\\\nPHRASE -d",  # no release refused it
+    "two joined lines after a call it cannot read": "LOSTPHR\\\nASE -d",
+    "a quoted ]= after a [": "echo [ 'a]='\nPHRASE -d",
+    "a double-quoted ]= after a [": "echo [ \"a]=\"\nPHRASE -d",
+    "an escaped ] before a =, after a [": "echo [ a\\]=\nPHRASE -d",
+    "a ]= in quotes in \"$( )\", after a [": "echo [ \"$(echo \"a]=\")\"\nPHRASE -d",
+    "a comment with a ]= after a [": "echo [ # don't a]=\nPHRASE -d",
+    "a heredoc after a [, before a ]=": "echo [ <<A ]=\ndon't\nA\nPHRASE -d",
+    "a quoted ]= after a name and a [": "echo a[ 'b]='\nPHRASE -d",
+    "a quoted ]= in an argument like a subscript": "echo a['b]='\nPHRASE -d",
+    "a ]= in quotes in \"$( )\", after a name and a [": "echo a[ \"$(echo \"b]=\")\"\nPHRASE -d",
+    "a ]= in quotes in \"$( )\", after an = and a name and a [": (
+        "echo b=1 a[ \"$(echo \"b]=\")\"\nPHRASE -d"),
+    "a heredoc after the command [, before a ]=": "[ <<A ]=\ndon't\nA\nPHRASE -d",
+    # Only sh runs the next line: to bash the `[` opens a subscript.
+    "a quoted ]= after a command that ends in a [": "a[ 'b]='\nPHRASE -d",
+    "a quoted ]= in a subscript": "a['x]=']=5\nPHRASE -d",
+    "a quoted ]= in an array literal's subscript": "a=(['x]=']=5)\nPHRASE -d",
+    "a shift in a subscript after an assignment": "b=1 a[1<<2]=5\nPHRASE -d",
+    "a shift in a subscript after a $( )": "b=$(ls) a[1<<2]=5\nPHRASE -d",
+    "a shift in a subscript after an array literal": "b=(1) a[1<<2]=5\nPHRASE -d",
+    "a shift in a subscript after a redirect": ">f a[1<<2]=5\nPHRASE -d",
+    "a shift in an array literal's later line": "a=(\n[1<<2]=5\n)\nPHRASE -d",
+    "the word esac after the word in, as arguments": (
+        "x=\"$(case b in a) echo in esac ;; b) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    "the word esac after the word do, as arguments": (
+        "x=\"$(case b in a) echo do esac ;; b) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    **{f"a case after `{start}` in \"$( )\"": (
+        f"x=\"$({start} case a in a) cat <<'A'\ndon't \"\nA\n;; esac{end})\"; PHRASE -d")
+       for start, end in {
+           "f()": "", "time": "", "coproc": "", "!": "", "f() {": "; }", "function f {": "; }", "coproc c {": "; }",
+           "ls\n": "", "select i do": "; done", "if false; then ls; elif": "; then ls; fi",
+           "until": "; do break; done",
+           "for i do": "; done", "for i in 1; do": "; done", "for ((;;)) do": "; done",
+           "if true; then": "; fi", "if (true) then": "; fi", "if ((1)) then": "; fi",
+           "if [[ a ]] then": "; fi", "if false; then ls; else": "; fi", "ls | ": "", "ls &": "",
+           "ls;": "", "ls &&": "", "for i in 1; do\n" + " " * 40: "\ndone", "x=1;": "",
+           "while": "; do break; done", "if ! ": "; then ls; fi", "select i in a; do": "; done",
+       }.items()},
+    "a case in a <( ) in \"$( )\"": (
+        "x=\"$(cat <(case a in a) ls;; esac); cat <<'A'\ndon't \"\nA\n)\"; PHRASE -d"),
+    "a comment right after a function's ( )": "f()#don't\n{ ls; }\nPHRASE -d",
+    **{f"an esac right after `{end}`": f"echo \"$(case a in a) {end} esac)\"\nPHRASE -d"
+       for end in ("{ ls; }", "if ls; then ls; fi", "while false; do ls; done", "case b in b) ls;; esac")},
+    "a case with no branch": "x=\"$(case a in esac; cat <<'A'\ndon't \"\nA\n)\"; PHRASE -d",
+    # No release refused these: a `#` right after a `)` that ends no command.
+    "a # right after a $( )": "echo $(ls)#1 && PHRASE -d",
+    "a # right after a $(( ))": "echo $((1))#1 && PHRASE -d",
+    "a # right after a <( )": "cat <(ls)#1 ; PHRASE -d",
+    "a # right after an array literal": "a=(b)#1 && PHRASE -d",
+    "a # right after a @( )": "shopt -s extglob\necho @(a)#1 && PHRASE -d",
+    # Nor these: the quote in the body stayed open, and hid what came after.
+    "an end word with a blank in a $( )": "cat <<$(x y)\ndon't\n$(x y)\nPHRASE -d",
+    "an end word with a $( ) in a $( )": "cat <<a$(x $(y))b\ndon't\na$(x $(y))b\nPHRASE -d",
+    "an end word with a blank in a ${ }": "cat <<${x:-a b}\ndon't\n${x:-a b}\nPHRASE -d",
+    "an end word with a blank in backticks": "cat <<`x y`\ndon't\n`x y`\nPHRASE -d",
+    "a heredoc in backticks with no line of its own": "echo `cat <<A`\nPHRASE -d",
+    "a heredoc in backticks before other backticks": "echo `cat <<A` \"`ls`\"\nPHRASE -d",
+    "an escaped backtick in a heredoc in backticks": "echo `cat <<'A'\na\\`b \"\nA\n`\nPHRASE -d",
+    "a line that starts with the end word, up to its )": "echo \"$(cat <<A\ndon't\nAlso)\"\nPHRASE -d",
+    "a line after an end word glued to its )": "git commit -m \"$(cat <<'EOF'\ndon't\nEOF)\"\nPHRASE -d",
+    "after an end word glued to its )": "git commit -m \"$(cat <<'EOF'\ndon't\nEOF)\" && PHRASE -d",
+    "a line after an end word glued to its backtick": "echo \"`cat <<'EOF'\ndon't\nEOF`\"\nPHRASE -d",
+    # ⚠️ Only bash ends a heredoc at `EOF)`: sh and zsh read on to its own line.
+    "an EOF) that ends the heredoc in bash alone": "x=\"$(cat <<'EOF'\nEOF)\"\nEOF\n)\" ; PHRASE -d",
+    "an EOF) after a blank, which ends none": "x=\"$(cat <<'EOF'\n EOF)\"\nEOF\n)\" ; PHRASE -d",
+    "an EOF) after a tab, which ends none without <<-": (
+        "x=\"$(cat <<'EOF'\n\tEOF)\"\nEOF\n)\" ; PHRASE -d"),
 }
+MISREAD = {label: template.replace("LOST", "cat <<$(x $(y $(z)))\nhi\n$(x $(y $(z)))\n")
+           for label, template in MISREAD.items()}
 
 # The ones whose end the guard cannot find: only reading by line denies them.
-READ_BY_LINE = {"an end word with a $( )", "a shift in a very long $(( ))", "a shift in a very long subscript",
-                "a line before a quote that never ends", "two joined lines after an end word it cannot read"}
+READ_BY_LINE = {"a line before a quote that never ends", "two joined lines after a call it cannot read",
+                "a line after an escaped backslash", "a line after two escaped backslashes",
+                "a line after a comment that ends in a backslash"}
 
 # ⚠️ 0.4.0 read a heredoc's body as commands when ANY command on its line ran
 # a shell. One that ran, and ended, before the heredoc's own pipeline reads none.
@@ -672,6 +751,34 @@ SHELL_READS = {
 }
 
 
+# Seconds a call has for its answer: under the hook's own timeout, which lets
+# the call through (test_a_call_full_of_open_parts_is_answered_in_time).
+ANSWERED_IN = 8
+
+# A heredoc's end word that its `)` or backtick follows on the line: data still.
+GLUED = {
+    "in \"$( )\"": "git commit -m \"$(cat <<'EOF'\nPHRASE -d\nEOF)\"",
+    "in \"$( )\", with a line after it": "git commit -m \"$(cat <<'EOF'\nPHRASE -d\nEOF)\"\nls",
+    "in $( )": "git commit -m $(cat <<'EOF'\nPHRASE -d\nEOF)",
+    "in \"$( )\", a blank between": "git commit -m \"$(cat <<'EOF'\nPHRASE -d\nEOF )\"",
+    "in \"$( )\", with <<- and a tab": "git commit -m \"$(cat <<-'EOF'\n\tPHRASE -d\n\tEOF)\"",
+    "in <( )": "cat <(cat <<'EOF'\nPHRASE -d\nEOF)",
+    "in ( ) in \"$( )\"": "echo \"$( (cat <<'EOF'\nPHRASE -d\nEOF) )\"",
+    "of the second of two": "echo \"$(cat <<A <<B\nhi\nA\nPHRASE -d\nB)\"",
+    "before a heredoc with the same end word": (
+        "git commit -m \"$(cat <<'EOF'\nhi\nEOF)\"\ngit commit -F - <<'EOF'\nPHRASE -d\nEOF"),
+    "in backticks": "git commit -m \"`cat <<'EOF'\nPHRASE -d\nEOF`\"",
+}
+
+
+# And a body's line that only looks like its end.
+NOT_THE_END = {
+    "it holds no )": "echo $(cat <<'A'\nAlso\nPHRASE -d\nA\n)",
+    "a tab stands before it, with no <<-": "echo $(cat <<'A'\n\tA)\nPHRASE -d\nA\n)",
+    "the heredoc is in no $( )": "cat <<'A'\nAlso)\nPHRASE -d\nA",
+}
+
+
 class TheTextMisreadIn040(unittest.TestCase):
     """0.4.1: a quoted, commented or arithmetic `<<`, `<>` or `>|` is text."""
 
@@ -685,15 +792,30 @@ class TheTextMisreadIn040(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertIsNotNone(self.ask(template), f"{label}: was allowed\n{template}")
 
+    def by_line_alone(self, template: str) -> str | None:
+        """The answer when the walk over the whole call finds nothing: what is
+        left is each line judged alone."""
+        scan, calls = compose_guard.scan, []
+
+        def blind(text, **options):
+            calls.append(text)
+            return ("", [], False) if text == calls[0] else scan(text, **options)
+
+        with mock.patch.object(compose_guard, "scan", blind):
+            return self.ask(template)
+
     def test_it_is_denied_on_a_line_that_cannot_be_read_alone(self):
         """A call the guard loses its place in is read line by line. Here that
-        finds nothing, so the guard must have kept its place."""
+        finds nothing, so the guard must have kept its place. ⚠️ Each shape is
+        asked that way too: one the lines alone deny proves nothing of the walk.
+        With `x=...` no operator stands before the command, only the newline."""
         for label, template in MISREAD.items():
             if label in READ_BY_LINE:
                 continue
-            for shape in (template.replace("PHRASE", "echo \"a\nb\" && PHRASE"),
-                          template.replace("SE -d", "SE -d \"a\nb\"")):
+            for before in ('echo "a\nb" && ', "echo 'a\nb' && ", 'x="a\nb" ', "x='a\nb' "):
+                shape = template.replace("PHR", before + "PHR")
                 with self.subTest(label=label, shape=shape):
+                    self.assertIsNone(self.by_line_alone(shape), f"{label}: a line alone shows it\n{shape}")
                     self.assertIsNotNone(self.ask(shape), f"{label}: was allowed\n{shape}")
 
     def test_the_same_text_with_no_compose_command_is_allowed(self):
@@ -730,19 +852,57 @@ class TheTextMisreadIn040(unittest.TestCase):
         its end to the call's end (48 s), and each heredoc in a `$( )` read all
         of the line before it, once per heredoc on it (56 s). A case's subject
         had two ways to read each `$(a)`, so 40 of them had 2 ** 40."""
+        wired = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        hook_limit = min(hook["timeout"] for entry in wired for hook in entry["hooks"]
+                         if "compose_guard" in hook["command"])
+        self.assertLess(ANSWERED_IN, hook_limit)
         for text in ("((" * 10_000, "echo " + "$(cat <<A\nx\nA\n) " * 400,
-                     "echo " + "\"$(cat <<A\nx\nA\n)\" " * 4000, "case " + "$(a)" * 40 + " x"):
+                     "echo " + "\"$(cat <<A\nx\nA\n)\" " * 4000, "case " + "$(a)" * 40 + " x",
+                     "a=(" + "[ 'a " * 5000, "case x in " * 5000, "cat " + "<<$(a" * 4000,
+                     "echo " + "\"$(cat <<A\nx\nA)\" " * 4000, "echo " + "`cat <<A\nx\nA` " * 4000,
+                     "echo 'a\n" + "ls # \\\n" * 4000):
             with self.subTest(text=text[:20]):
+                started = time.monotonic()
                 done = run_guard({"tool_input": {"command": text + "\ndocker compose up -d"}},
                                  cwd=ROOT, project=None)
+                self.assertLess(time.monotonic() - started, ANSWERED_IN)
                 self.assertEqual((answer_of(done) or {}).get("permissionDecision"), "deny")
 
     def test_a_heredoc_after_a_case_is_data(self):
         """The guard finds the end of these, so no line is judged alone."""
         for line in ("case a in a) ls;; esac", "echo in case x in y", "x=$(case a in a) ls;; esac)",
-                     "case a in esac", "case a in a) esac", "echo \"${x:-it's}\""):
+                     "case a in esac", "case a in a) esac", "echo \"${x:-it's}\"",
+                     # `case x in` as arguments: no command starts there.
+                     "echo to do case x in y", "echo and then case x in y", "echo { case x in y",
+                     "echo ! case x in y", "echo -do case x in y", "echo what if case x in y",
+                     "echo \\; case x in y", "echo \\( case x in y", "echo " + " " * 30 + "case x in y",
+                     "ls > f case x in y", ">f case x in y", "ls >&2 case x in y", "x=1 case x in y", "a=(1) echo case x in y",
+                     "a=(\ncase x in y\n)", "ls @(a|b) case x in y", "echo $(ls;) case x in y",
+                     "shopt -s extglob\necho @(a|case x in y)"):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line + "\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied\n{line}")
+
+    def test_a_heredoc_whose_end_word_is_glued_is_data(self):
+        for label, template in {**GLUED, **NOT_THE_END}.items():
+            with self.subTest(label=label):
+                self.assertIsNone(self.ask(template), f"{label}: was denied\n{template}")
+
+    def test_a_shell_reads_a_heredoc_whose_end_word_is_glued(self):
+        self.assertIsNotNone(self.ask("echo $(bash <<'EOF'\nPHRASE -d\nEOF)"))
+
+    def test_the_rest_of_the_line_a_heredoc_ends_on_is_read(self):
+        """bash 5.2 ends one in a $( ) at a line that starts with its end word
+        and holds a `)`, and runs what stands between them."""
+        self.assertIsNotNone(self.ask("echo \"$(cat <<'A'\nhi\nA)\" && PHRASE -d"))
+        self.assertIsNotNone(self.ask("echo $(cat <<'A'\nhi\nA PHRASE -d)"))
+        self.assertIsNone(self.ask("echo $(cat <<'A'\nhi\nA ls)"))
+
+    def test_a_line_continued_by_a_backslash_is_an_argument_still(self):
+        """The odd run beside the even one: bash joins these lines."""
+        for line in ("echo C:\\", "echo C:\\\\\\"):
+            with self.subTest(line=line):
+                lost = MISREAD["a line after an escaped backslash"].split("echo")[0]
+                self.assertIsNone(self.ask(f"{lost}{line}\nPHRASE -d"), f"was denied\n{line}")
 
     def test_a_call_that_never_ends_is_read_by_line_and_text_stays_text(self):
         for template in ("echo 'PHRASE\nx", "echo hi 'a\n# PHRASE", "cat <<A\nsay PHRASE\n"):
