@@ -76,7 +76,7 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 # Where a project tunes this guard, relative to its root.
 CONFIG = Path(".claude") / "guards.json"
@@ -267,24 +267,51 @@ def deny(reason: str) -> None:
 
 
 # A heredoc and its end word, quoted in any part (`<<EOF`, `<<-'EOF-1'`,
-# `<<\EOF`, `<<E'OF'`, `<<""`, `<<$'EOF'`). scan() looks for one only where
-# bash does, and end_word() reads its parts.
-END_PART = r"""\\.|\$'(?:\\.|[^'\\\n])*'|'[^'\n]*'|\$?"(?:\\.|[^"\\\n])*"|[^\s'"\\<>|&;()]"""
-HEREDOC = re.compile(rf"<<-?[ \t]*((?:{END_PART})+)")
+# `<<\EOF`, `<<E'OF'`, `<<""`, `<<$'EOF'`), or as written with a `$(...)`,
+# `${...}` or backticks in it, which bash does not run there. scan() looks for
+# one only where bash does, and end_word() reads its parts.
+# ⚠️ An end word it cannot read leaves the body in the call as commands, and a
+# `don't` there hides the rest: so quotes in it are read, and `( )` 20 deep.
+QUOTED = r"""\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*"|"""
+IN_PARENTHESES = rf"""(?:{QUOTED}[^()'"\\\n])*"""
+IN_BRACES = rf"""(?:{QUOTED}[^{{}}'"\\\n])*"""
+for _ in range(19):
+    IN_PARENTHESES = rf"""(?:{QUOTED}[^()'"\\\n]|\({IN_PARENTHESES}\))*"""
+    IN_BRACES = rf"""(?:{QUOTED}[^{{}}'"\\\n]|\{{{IN_BRACES}\}})*"""
+AS_WRITTEN = rf"""\$\({IN_PARENTHESES}\)|\$\{{{IN_BRACES}\}}|\$\[[^\[\]\n]*\]|`[^`\n]*`"""
+END_PART = AS_WRITTEN + r"""|\\.|\$'(?:\\.|[^'\\\n])*'|'[^'\n]*'|\$?"(?:\\.|[^"\\\n])*"|[^\s'"\\<>|&;()`]"""
+HEREDOC = re.compile(rf"<<(-?)[ \t]*((?:{END_PART})+)")
 # Where a `<<` shifts a number: after the `[` of `a[1<<2]=x` or `a=([1<<2]=x)`.
-SUBSCRIPT = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*)?\[(?=[^\n]{0,200}?\]\+?=)")
-# What counts on the way to the `)` that closes a `((`: not a quoted one.
+# Its `]=` is no quoted one: `[ 'a]='` opens none.
+SUBSCRIPT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)?\[")
+SUBSCRIPT_ENDS = re.compile(r"""(?:[^\n'"\\]|\\.|'[^'\n]*'|"(?:[^"\\\n]|\\.)*")*?\]\+?=""")
+# How many characters scan() may read ahead for the ends of a call's `((` and
+# subscripts: all of them share it, and each may always read the few of
+# AHEAD_EACH. ⚠️ With no limit, a call full of open ones takes longer than the
+# hook has, and a hook that times out lets the call through.
+AHEAD = 1_000_000
+AHEAD_EACH = 1_000
+# What counts on the way to the `)` that closes a `(`: not a quoted one.
 PARENTHESIS = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|[()]""", re.DOTALL)
-# A `case x in` and its `esac`: between them a `)` ends a pattern. Both only
-# where a command starts (starts_command): `echo in case it is in main` has
-# none. ⚠️ One way only to read each character of the subject, or a call with
-# 40 `$(a)` in it is tried in 2 ** 40 ways, and the hook times out.
-CASE = re.compile(r"""case\s+(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\([^()]*\)|\$(?!\()|[^\s;'"\\$])+\s+in(?=\s)""", re.DOTALL)
-COMMAND_STARTS = re.compile(r"(?:^|[\n;&|({`!]|\b(?:then|do|else|elif|if|while|until))\s*$")
-BRANCH_STARTS = re.compile(r"(?:\)|\bin)\s*$")  # in a case, after its `in` or a pattern
-ESAC = re.compile(r"esac(?=[\s;&|)<>`]|$)")
-# A backtick that is not escaped: it ends a comment inside backticks.
-BACKTICK = re.compile(r"(?<!\\)`")
+# ⚠️ **What a word may be, by the words before it, as bash knows it**: an
+# argument; an assignment, after another one; a command's first word, the only
+# place where `case`, `do` or `{` is a keyword; or the `in` of a `case`. Up to
+# 0.4.1 the text just before it was looked at, so `echo to do case x in y`
+# opened a case.
+ARGUMENT, ASSIGNMENT, COMMAND, IN = range(4)
+ASSIGNS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")  # `a[0]=x` is one from its `]` on
+END = r"(?=[\s;&|()<>`]|\\\n|$)"  # a word's; a backslash-newline is none of it
+RESERVED = re.compile(r"(?:case|select|function|\[\[)(?=\s|\\\n)|"
+                      r"(?:if|then|elif|else|fi|while|until|for|do|done|esac|time|coproc|-p|--|[!{}])" + END)
+# After one of these: what the next word may be, and the one after that. After
+# any other RESERVED word a command starts (`time -p` too).
+AFTER = {"case": (ARGUMENT, IN), "for": (ARGUMENT, COMMAND), "select": (ARGUMENT, COMMAND),
+         "function": (ARGUMENT, COMMAND), "coproc": (COMMAND, COMMAND), "[[": (ARGUMENT, None)}
+TEST_ENDS = re.compile(r"\]\]" + END)
+FUNCTION = re.compile(r"\(\s*\)")  # the `()` of `f() {`
+DESCRIPTOR = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})(?=[<>])")  # the `2` of `2>f`
+# The backtick that closes another: one with an even run of backslashes before it.
+BACKTICK = re.compile(r"(?<!\\)(?:\\\\)*`")
 # `$'...'`, where a backslash escapes a quote, as in no other single quotes.
 ANSI_STRING = re.compile(r"'((?:\\.|[^'\\])*)'", re.DOTALL)
 # After one of these a word starts, and so a comment can.
@@ -347,7 +374,7 @@ def tokenise(text: str, tokens: list[str] | None = None) -> list[str]:
     return tokens
 
 
-def scan(command: str) -> tuple[str, list[str], bool]:
+def scan(command: str, glued: bool = True) -> tuple[str, list[str], bool]:
     """(The command as tokenise should read it, each heredoc body a shell reads,
     whether every quote, `(` and heredoc in it came to its end.)
 
@@ -356,12 +383,14 @@ def scan(command: str) -> tuple[str, list[str], bool]:
     `${...}`. Up to 0.4.0 a pattern looked for it in the raw line, so
     `printf 'a <<\\n'` opened a heredoc that never ended, and the commands
     after it went with its body, unread. `inside` holds what is open, inner
-    last, each named by what closes it: `"`, a backtick, `)` for `(`, `$)`
-    for `$(`, `<(` and `>(`, `esac` for `case`, whose `)` closes nothing, `}`
-    for `${`, `"}` for a `${` in double quotes, where `'` quotes nothing to sh
-    and shlex (bash differs), `]` for `$[` and `a[`, and `))`, twice, for `((`
-    and `$((`. A `$(` in double quotes reads commands again: `"$(cat <<'MSG'`
-    does open a heredoc.
+    last, each named by what closes it: `"`, a backtick, `)` for `(`, `=)`
+    for the `(` of `a=(`, `@)` for that of `@(a|b)`, `$)` for `$(`, `<(` and
+    `>(`, `esac` for `case`, whose `)` closes nothing, `}` for `${`, `"}` for
+    a `${` in double quotes, where `'` quotes nothing to sh and shlex
+    (bash differs), `]` for `$[`, `=]` for `a[`, and, twice, `))` for `((` and `$))`
+    for `$((`. A `$(` in double quotes reads commands again: `"$(cat <<'MSG'`
+    does open a heredoc. `state` is what the next word may be (see COMMAND),
+    and `later` the one after it, when that is known.
 
     In the text it returns:
 
@@ -377,6 +406,7 @@ def scan(command: str) -> tuple[str, list[str], bool]:
 
     A quote or heredoc that never ends takes the rest, as in bash; verdict()
     then reads the call by line too, since it may be this walk that is wrong.
+    `glued`: a heredoc in a `$(...)` ends at `EOF)` too (see heredoc_body).
     """
     ended = True
     command = command.replace(MARK, "")  # JSON can hold one, a command cannot
@@ -386,29 +416,97 @@ def scan(command: str) -> tuple[str, list[str], bool]:
     # For the call, and for each `$(...)` or backtick open in it: the end words
     # of its heredocs whose bodies are to come, and where its line starts in
     # `out`. ⚠️ Each its own: in `cat <<A "$(cat <<B`, the newline is the inner
-    # command's, and the next lines are B's body, not A's.
-    ends: list[list[str]] = [[]]
+    # command's, and the next lines are B's body, not A's. And where it must
+    # end: the call's end, or in backticks the closing one, which a shell finds
+    # before it reads what is in them.
+    ends: list[list[tuple[str, bool]]] = [[]]
     line_start = [0]
+    rest = [len(command)]
+    state, later = COMMAND, None
+    testing = False  # in a `[[ ]]`
+    outer: list[tuple[int, int | None, bool]] = []  # the three, around each of them
+    redirected = False  # the next word is the file a redirect names
+
+    def limit() -> int:
+        """Where what is read at `at` must end (see `rest`). ⚠️ Never before `at`:
+        a closing backtick the walk went past, in an `a=(` still open, sent it
+        back to that place for ever."""
+        return rest[-1] if rest[-1] >= at else len(command)
 
     def substitute(closer: str) -> None:
+        nonlocal state, later, testing, redirected
         inside.append(closer)
         ends.append([])
         line_start.append(line_start[-1])
+        closing = BACKTICK.search(command, at + 1, limit()) if closer == "`" else None
+        rest.append(closing.end() - 1 if closing else limit())
+        outer.append((state, later, testing))
+        state, later, testing = COMMAND, None, False
+        redirected = False  # the `<` of a `<(` is no redirect
 
     def end_substitution() -> None:
-        inside.pop()
+        nonlocal state, later, testing
+        closer = inside.pop()
         line_start.pop()
-        left = ends.pop()  # `$(cat <<A)`: its body is still to come
-        ends[-1].extend(left)
+        rest.pop()
+        state, later, testing = outer.pop()
+        left = ends.pop()
+        if closer != "`":  # which holds all of its own
+            ends[-1].extend(left)  # `$(cat <<A)`: its body is still to come
+
+    closes: dict[int, int] = {}
+    ahead = AHEAD
+
+    def is_arithmetic(start: int) -> bool:
+        """True when the `((` that ends at `start` is closed by a `))`. bash reads
+        any other as a `( )` in a `( )`: `((ls) && docker ps)`."""
+        nonlocal ahead
+        if start - 1 not in closes:
+            ahead -= pair_parentheses(command, start - 1, start + max(ahead, AHEAD_EACH), closes)
+        return command.startswith(")", closes.get(start - 1, len(command)))
+
+    def subscript() -> str:
+        """The `a[` at `at`, or the bare `[` in an array literal, that a `]=` ends."""
+        nonlocal ahead
+        opened = SUBSCRIPT.match(command, at)
+        if not opened or not (opened[1] or where == "=)"):
+            return ""
+        start = opened.end()
+        ends_at = SUBSCRIPT_ENDS.match(command, start, start + max(ahead, AHEAD_EACH))
+        ahead -= (ends_at.end() if ends_at else line_end(command, start)) - start
+        return opened[0] if ends_at else ""
 
     at = 0
     before = "\n"  # the character before this one; "" when it was quoted
     while at < len(command):
         char = command[at]
         where = inside[-1] if inside else ""
-        reads = where in ("", ")", "$)", "`", "esac")
+        reads = where in ("", ")", "$)", "`", "esac", "=)", "@)")
         starts_word = reads and before != "" and before in WORD_START
         piece = char
+        word = ARGUMENT
+        reserved = ""
+        if starts_word and char not in WORD_START and not command.startswith("\\\n", at):
+            if testing and TEST_ENDS.match(command, at):
+                state, testing, redirected = COMMAND, False, False  # `if [[ x ]] then` needs no `;`
+            elif testing or where in ("=)", "@)") or DESCRIPTOR.match(command, at):
+                pass  # no word of the command
+            elif redirected:
+                state, redirected = min(state, ASSIGNMENT), False
+            else:
+                word = state
+                if word == COMMAND and (opened := RESERVED.match(command, at)):
+                    reserved = opened[0]
+                if reserved in AFTER:
+                    state, later = AFTER[reserved]
+                    testing = reserved == "[["
+                elif later is not None:
+                    state, later = later, None
+                elif reserved or word == IN:
+                    state = COMMAND
+                else:
+                    assigns = word != ARGUMENT and ASSIGNS.match(command, at)
+                    state = ASSIGNMENT if assigns else ARGUMENT
         if char == "\\":
             piece = command[at:at + 2]
             at += 2
@@ -426,17 +524,15 @@ def scan(command: str) -> tuple[str, list[str], bool]:
                 at = stop
             before = ""
             continue
-        if char == "#" and starts_word:
-            stop = line_end(command, at)
-            tick = BACKTICK.search(command, at, stop) if where == "`" else None  # it ends there
-            at = tick.start() if tick else stop
+        if char == "#" and starts_word and where != "@)":
+            at = min(line_end(command, at), limit())
             continue
         if char == "\n" and reads:
             at += 1
             if ends[-1]:
                 bodies = []
-                for end in ends[-1]:
-                    body, at, met = heredoc_body(command, at, end)
+                for end, tabs in ends[-1]:
+                    body, at, met = heredoc_body(command, at, limit(), end, tabs, glued and "$)" in inside)
                     bodies.append(body)
                     ended = ended and met
                 line = "".join(out[line_start[-1]:])
@@ -447,6 +543,8 @@ def scan(command: str) -> tuple[str, list[str], bool]:
             out.append(" ; ")
             line_start[-1] = len(out)
             before = "\n"
+            if state != IN:  # `case x` may have its `in` on the next line
+                state, later = COMMAND, None
             continue
         if command.startswith("$$", at):  # a number: the `'` after it is no `$'`
             out.append("$$")
@@ -459,22 +557,22 @@ def scan(command: str) -> tuple[str, list[str], bool]:
             else:
                 inside.append('"')
                 piece = MARK + char
-        elif command.startswith("$((", at) and is_arithmetic(command, at + 3):
+        elif command.startswith("$((", at) and is_arithmetic(at + 3):
             piece = "$(("
-            inside += ["))", "))"]
-        elif reads and command.startswith("((", at) and is_arithmetic(command, at + 2):
+            inside += ["$))", "$))"]
+        elif reads and command.startswith("((", at) and is_arithmetic(at + 2):
             piece = "(("
             inside += ["))", "))"]
-        elif command.startswith("$[", at) or (char == "[" and where == "]"):
+        elif command.startswith("$[", at) or (char == "[" and where in ("]", "=]")):
             piece = "$[" if char == "$" else "["
             inside.append("]")
-        elif starts_word and (opened := SUBSCRIPT.match(command, at)):
-            piece = opened[0]
-            inside.append("]")
-        elif starts_word and starts_command(command, at, where) and (opened := CASE.match(command, at)):
+        elif (word != ARGUMENT or (starts_word and where == "=)")) and (opened_by := subscript()):
+            piece = opened_by
+            inside.append("=]")
+        elif reserved == "case":
             piece = "case"
             inside.append("esac")
-        elif where == "esac" and starts_word and ESAC.match(command, at) and starts_command(command, at, where):
+        elif reserved == "esac" and where == "esac":
             piece = "esac"
             inside.pop()
         elif command.startswith("$(", at):
@@ -494,30 +592,40 @@ def scan(command: str) -> tuple[str, list[str], bool]:
                 continue
         elif char == "(" and reads and before != "" and before in "<>":
             substitute("$)")
-        elif char == "(" and (reads or where == "))"):
-            inside.append(where if where == "))" else ")")
+        elif char == "(" and where in ("))", "$))"):
+            inside.append(where)
+        elif char == "(" and reads:
+            # Its own word, after a keyword (`then(ls)`), or a function's `()`.
+            groups = not testing and (starts_word or state == COMMAND or FUNCTION.match(command, at))
+            inside.append("=)" if before == "=" else ")" if groups else "@)")
         elif char == ")" and where == "$)":
             end_substitution()
-        elif char in ")]}" and where in (char, char * 2, '"' + char):
+        elif char in ")]}" and where in (char, char * 2, "$" + char * 2, '"' + char, "=" + char, "@" + char):
             inside.pop()
+            assigned = ASSIGNMENT if command.startswith(("=", "+="), at + 1) else ARGUMENT  # `a[0]` alone is a command
+            state = {")": COMMAND, "=)": ASSIGNMENT, "@)": ARGUMENT, "=]": assigned}.get(where, state)
+        elif char == ")" and where == "esac":
+            state, later = COMMAND, None
         elif reads and command.startswith("<<<", at):
             piece = "<<<"
-        elif reads and (heredoc := HEREDOC.match(command, at)):
-            ends[-1].append(end_word(heredoc[1]))
+        elif reads and (heredoc := HEREDOC.match(command, at, limit())):
+            ends[-1].append((end_word(heredoc[2]), bool(heredoc[1])))
             out.append("<<" + MARK + " ")  # its end word is no word of the command
             at = heredoc.end()
             before = ""
             continue
+        if reads and char in "<>":
+            redirected = True
+        elif reads and char in ";&|" and not (before != "" and before in "<>") and not command.startswith("&>", at):
+            state, later = COMMAND, None  # but not for the sign in `2>&1`, `>|f` or `&>f`
+        if (where in ("]", "=]") or (where == "}" and state == ASSIGNMENT)) and char in WORD_START:
+            piece = "_"  # nothing in `a[1 << 2]=` or `b=${x:-a b}` ends its word
         out.append(piece)
         at += len(piece.lstrip(MARK))
-        before = piece[-1]
+        # ⚠️ No word starts after the `)` of `$(x)`, `a=(x)` or `@(x)`: the `#`
+        # of `$(x)#1` is no comment.
+        before = "" if char == ")" and where[:1] in ("$", "=", "@") else piece[-1]
     return "".join(out), scripts, ended and not inside
-
-
-def starts_command(command: str, at: int, where: str) -> bool:
-    """True when the word at `at` is a command's first, by what stands before it."""
-    text = command[max(0, at - 20):at]
-    return bool(COMMAND_STARTS.search(text) or (where == "esac" and BRANCH_STARTS.search(text)))
 
 
 def line_end(command: str, at: int) -> int:
@@ -526,20 +634,22 @@ def line_end(command: str, at: int) -> int:
     return len(command) if stop < 0 else stop
 
 
-def is_arithmetic(command: str, at: int) -> bool:
-    """True when the `((` that ends at `at` is closed by a `))`. bash reads any
-    other as a `( )` in a `( )`: `((ls) && docker ps)`. Looked for within
-    300 characters: a call full of open `((` must still be answered in time,
-    since a hook that times out lets it through."""
-    depth = 0
-    for match in PARENTHESIS.finditer(command, at, at + 300):
+def pair_parentheses(command: str, at: int, limit: int, closes: dict[int, int]) -> int:
+    """Add to `closes`, for the `(` at `at` and each one in it, the place after
+    its `)`; the command's end for one that has none. ⚠️ All in one pass: 450
+    `$((` in each other were each looked for to their own end. Stops at
+    `limit`, and returns how many characters it read."""
+    opened: list[int] = []
+    for match in PARENTHESIS.finditer(command, at, limit):
         if match[0] == "(":
-            depth += 1
+            opened.append(match.start())
         elif match[0] == ")":
-            if not depth:
-                return command.startswith(")", match.end())
-            depth -= 1
-    return False
+            closes[opened.pop()] = match.end()
+            if not opened:
+                return match.end() - at
+    if limit >= len(command):
+        closes.update(dict.fromkeys(opened, len(command)))
+    return min(limit, len(command)) - at
 
 
 def end_word(word: str) -> str:
@@ -547,7 +657,9 @@ def end_word(word: str) -> str:
     and the `$` of a `$'...'`, whose escapes count (`\\x41`), or `$"..."`."""
     word_of = []
     for part in re.findall(END_PART, word):
-        if part.startswith("$'"):
+        if re.fullmatch(AS_WRITTEN, part):
+            word_of.append(part)
+        elif part.startswith("$'"):
             text = part[2:-1]
             try:
                 text = text.encode("latin-1", "backslashreplace").decode("unicode_escape")
@@ -559,16 +671,26 @@ def end_word(word: str) -> str:
     return "".join(word_of)
 
 
-def heredoc_body(command: str, at: int, end: str) -> tuple[str, int, bool]:
+def heredoc_body(command: str, at: int, rest: int, end: str, tabs: bool, glued: bool) -> tuple[str, int, bool]:
     """The heredoc body that starts at `at`, the place after its end line, and
-    whether it has one. A body with none takes the rest of the command."""
+    whether it has one. A body with none takes all up to `rest`.
+
+    ⚠️ **In a `$(...)`, bash also ends the body at a line that starts with the
+    end word and holds a `)` (`EOF)"`)**, after tabs only for a `<<-` (`tabs`),
+    and reads on after the word. sh and zsh do not: `glued` says which to read.
+    """
     start = at
-    while at < len(command):
-        stop = line_end(command, at)
-        if command[at:stop].strip() == end:
-            return command[start:at], stop + 1, True
+    while at < rest:
+        stop = min(line_end(command, at), rest)
+        line = command[at:stop]
+        if line.strip() == end:
+            return command[start:at], stop + (stop < rest), True
+        if glued:
+            line = line.lstrip("\t") if tabs else line
+            if line.startswith(end) and ")" in line[len(end):]:
+                return command[start:at], stop - len(line) + len(end), True
         at = stop + 1
-    return command[start:], len(command), False
+    return command[start:rest], rest, False
 
 
 def fed_to_shell(line: str, count: int, following: str) -> list[bool]:
@@ -671,7 +793,20 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
     """
     if depth > NESTING:
         return None
-    text, scripts, ended = scan(command)
+    reading = scan(command)
+    reason = judge_reading(command, reading, config, cwd, depth)
+    if reason or "<<" not in command:
+        return reason
+    # ⚠️ Where only bash ends a heredoc at `EOF)`, sh and zsh may run what bash
+    # does not: a call that comes to its end their way too is read both ways.
+    other = scan(command, glued=False)
+    return judge_reading(command, other, config, cwd, depth) if other[2] and other != reading else None
+
+
+def judge_reading(command: str, reading: tuple[str, list[str], bool], config: dict[str, tuple[str, ...]] | None,
+                  cwd: str | None, depth: int) -> str | None:
+    """The reason to deny the command as scan() read it, or None."""
+    text, scripts, ended = reading
     for script in scripts:
         reason = verdict(script, config, cwd, depth + 1)
         if reason:
@@ -685,7 +820,7 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
         # ⚠️ **What is left open took the rest of the call unread**, and it may
         # be this guard that lost its place, not the call that is broken: so
         # each line is judged alone too. bash runs the lines before a broken one.
-        for line in command.replace("\\\n", "").split("\n"):
+        for line in lines_alone(command):
             reason = verdict(line, config, cwd, depth + 1)
             if reason:
                 return reason
@@ -705,6 +840,23 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
                 if reason:
                     return reason
     return None
+
+
+def lines_alone(command: str) -> list[str]:
+    """Each line of the call, with the next one joined on where a backslash
+    continues it. ⚠️ Only an odd run of them does (`C:\\\\` ends in an escaped
+    one), and none in a comment: joined there, the next command went unread."""
+    lines: list[str] = []
+    joined: list[str] = []
+    for line in command.split("\n"):
+        last = joined[-1][-1:] if joined else ""  # the `a` of `a\`, then `#b`: no comment
+        continues = (len(line) - len(line.rstrip("\\"))) % 2 and (
+            "#" not in line or scan(last + line)[0].endswith("\\"))
+        joined.append(line[:-1] if continues else line)
+        if not continues:
+            lines.append("".join(joined))
+            joined = []
+    return [*lines, "".join(joined)]
 
 
 def simple_commands(tokens: list[str], here: list[list[str]] | None = None) -> list[list[str]]:

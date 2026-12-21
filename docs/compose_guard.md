@@ -58,7 +58,8 @@ It allows:
   can finish
 - text that only mentions the command: a commit message, a heredoc body
   that no shell reads (`bash x.sh && git commit -F - <<EOF`: that shell has
-  ended), a quoted string, a comment, a `grep` pattern
+  ended), one in a `$(...)` whose last line is `EOF)` too, a quoted string, a
+  comment, a `grep` pattern
 
 A denial tells the agent why, and gives it the scoped command that would work.
 
@@ -76,7 +77,7 @@ It does not catch everything. These are allowed today:
   shell reads (bash runs it as it fills the body in)
 - commands you run yourself: it sees only the agent's Bash calls
 
-And it denies four harmless forms:
+And it denies five harmless forms:
 
 - `-p` and `-f` after the subcommand, as in `docker compose up -d -p x -f
   local.yml`. Compose accepts that, but after the subcommand `-p` and `-f` can
@@ -89,6 +90,8 @@ And it denies four harmless forms:
   in its own pipeline or later on its line, where a file it wrote may be run.
   With a `( )`, a loop, an `if` or a `&` on that line, an earlier shell counts
   too.
+- such a command as plain words after an unquoted `$(...)` or `$((...))`, as in
+  `echo $(date) docker compose up -d`: put the words in quotes.
 - a call with a quote or a heredoc that never ends, or whose end the guard
   cannot find, when one of its lines is such a command by itself. The guard
   cannot tell there what is text, and bash runs the lines before a broken one.
