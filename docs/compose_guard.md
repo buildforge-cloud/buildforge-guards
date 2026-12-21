@@ -58,7 +58,8 @@ It allows:
   can finish
 - text that only mentions the command: a commit message, a heredoc body
   that no shell reads (`bash x.sh && git commit -F - <<EOF`: that shell has
-  ended), a quoted string, a comment, a `grep` pattern
+  ended), one in a `$(...)` whose last line is `EOF)` too, a quoted string, a
+  comment, a `grep` pattern
 
 A denial tells the agent why, and gives it the scoped command that would work.
 

@@ -31,6 +31,13 @@ lines and a link per page.
   allows every call and says why on stderr. compose_guard imports nothing:
   a project pins it as one file at a release, so a shell form it needs is
   written into it, with its own tests, even where shellparse reads it too.
+  Its `scan()` reads quotes, comments, `$((...))` and heredocs in one walk,
+  and a token that was quoted holds a MARK until `simple_commands()` takes it
+  off: compare a token with an operator before that, never after, or a quoted
+  `'<>'` is the redirect. When the walk ends with something open, `verdict()`
+  also judges each line alone, so a form the walk misreads is refused, not
+  dropped. That net hides a broken walk: test such a form with a quote over
+  two lines on the live line too, where it finds nothing.
   Its docstring and page say to move a pinned copy with `shared_checks.py
   update compose_guard <release>`, never by a copy. shellparse also holds git's own options
   (`GIT_TAKES`, `git_verb()`): one table for every guard that reads git, never
