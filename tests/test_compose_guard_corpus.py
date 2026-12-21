@@ -251,5 +251,24 @@ class TheCorpus(unittest.TestCase):
             self.assertEqual((harmless("v1"), harmless("v2")), ({"a"}, set()))
 
 
+class TheJail(unittest.TestCase):
+    """ask_shells.py, but for its shells: what it takes for harmless, the corpus test never names again."""
+
+    def test_a_run_is_judged_by_the_program_that_ran(self):
+        """⚠️ `docker-compose up` has no word `compose`: judged as docker's, it looked harmless."""
+        import ask_shells
+        up = {"a": [["docker", "compose", "up"]], "b": [["docker-compose", "up", "-d"]], "c": [["docker", "ps"], ["docker", "run", "x"]]}
+        harmless_ones = {"d": [["docker-compose", "ps"]], "e": [["docker", "ps"]], "f": [["docker"]]}
+        with mock.patch.object(ask_shells, "ask", lambda calls, shell: {**up, **harmless_ones}):
+            self.assertEqual(set(ask_shells.live([])), set(up))
+
+    def test_it_has_each_program_the_guard_looks_behind(self):
+        """One it lacks runs no docker there, so a live call behind it would look harmless."""
+        import ask_shells
+        run_by_the_shell = {"command", "exec", "coproc"}
+        programs = {*compose_guard.WRAPPERS, *compose_guard.STARTS_SHELL, "watch", "find", "docker", "docker-compose"}
+        self.assertEqual(programs - run_by_the_shell - ask_shells.PROGRAMS, set())
+
+
 if __name__ == "__main__":
     unittest.main()

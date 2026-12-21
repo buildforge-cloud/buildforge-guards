@@ -805,6 +805,7 @@ MISREAD = {
     **{f"a case after a {word}, a plain word in sh": f"x=\"$({word} case a in a)\"; PHRASE -d; echo \" ;; esac)\""
        for word in ("time", "time -p", "select i do", "coproc", "function f")},
     "a case after a [[ that ends at a ; in sh": "x=\"$([[ a; case b in b) echo \";; esac)\"; PHRASE -d; echo \")\";; esac)\"",
+    "a (( that is a ( in a (, in bash alone": "((echo $'it\\'s' ; cat <<A) )\ndon't\nA\nPHRASE -d",
     "a (( )) after a ( )": "(ls); ((1<<2))\nPHRASE -d",
     "a (( )) that sh reads as two ( )": "((cat <<'A'\ndon't\nA\n))\nPHRASE -d",
     "a ' in a $(( )), which sh reads as text": "echo $((1 # don't\n)) | ls\nPHRASE -d",
@@ -1144,6 +1145,77 @@ class TheTextMisreadIn040(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line), f"was denied\n{line}")
 
+    def test_a_first_word_the_shell_fills_in_may_be_none(self):
+        """`$(which sudo)` prints a wrapper, or nothing: the word after it is run."""
+        for line in ("bash -c \"$(true) PHRASE\"", "bash -c \"$(which sudo) PHRASE -d\"", "eval \"$(cat env) PHRASE\"",
+                     "bash <<< \"$(true) PHRASE\"", "bash -c \"`true` PHRASE\"", "eval \"`true` PHRASE\"", "$SUDO PHRASE",
+                     "${SUDO} PHRASE", "\"$SUDO\" PHRASE", "bash -c \"$SUDO PHRASE\"", "sudo $x PHRASE", "$a $b PHRASE",
+                     "$x sudo -u root PHRASE"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("bash -c \"$(true) docker compose ps\"", "$SUDO docker compose ps", "$SUDO", "echo \"$(true) PHRASE\"",
+                     "$SUDO echo PHRASE", "git commit -m \"`date` PHRASE\""):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_an_option_a_variable_may_leave_out_scopes_nothing(self):
+        """`${F:+-f $F}` is nothing when F is not set, and `${P:--p x}` is P when it is."""
+        for line in ("docker compose -p shop ${F:+-f $F} up -d", "docker compose ${P:+-p $P} -f docker-compose.yml up -d",
+                     "docker compose ${P:+-p $P} ${F:+-f $F} up", "docker compose ${P+-p $P} -f docker-compose.local.yml up",
+                     "docker compose ${P:--p shop} -f docker-compose.local.yml up", "docker compose ${x:+--dry-run} up",
+                     "docker compose -p \"${N:+x}\" -f docker-compose.local.yml up",
+                     "docker compose ${P:+-p ${P:-a}} -f docker-compose.local.yml up", "${x:+PHRASE -d}"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("docker compose ${V:+--verbose} -p shop-localtest -f docker-compose.local.yml up",
+                     "docker compose -p shop${N:+-$N}-localtest -f ${F:-docker-compose.local.yml} up", "docker compose ${P:+-p $P} ps"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_a_variables_value_is_one_part_of_its_word(self):
+        """Nothing in `${x%%;*}` ends a word or a command: bash cuts x there."""
+        for line in ("docker compose -f ${f%%;*} up -d", "docker compose --env-file ${x%%|*} up", "timeout ${x% *} PHRASE",
+                     "sudo -u ${x% *} PHRASE", "docker compose --env-file ${x:-a;b} up", "docker compose --env-file ${x//(/_} up",
+                     "docker compose --env-file a${x#* }b up"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("docker compose -f ${f%%;*} ps", "echo ${x%%;*} PHRASE", "docker compose -p ${x% *} -f ${f%%;*} up -d"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_a_dollar_before_a_quoted_string_is_no_part_of_it(self):
+        """⚠️ And in `$'...'` the escapes count: `$'\\x64ocker'` is docker."""
+        for line in ("bash -c $'PHRASE'", "bash -c $'ls\\nPHRASE'", "bash <<<$'PHRASE'", "$'docker' compose up", "docker compose $\"up\"",
+                     "bash -c $\"PHRASE\"", "eval $'docker\\x20compose up'", "$'\\x64ocker' compose up", "docker$'' compose up",
+                     "bash -c $'echo \\'a\\'; PHRASE'", "docker compose $'up\\0x'"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("echo $'PHRASE'", "git commit -m $'it\\'s\\nPHRASE'", "bash -c $'echo \\'a; PHRASE\\''", "echo $\"a; PHRASE\"",
+                     "docker compose $'ps' web", "echo \"$'\"; echo \"'PHRASE\""):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_what_stands_between_docker_and_its_subcommand_may_be_no_word(self):
+        for line in ("docker $(true) compose up", "docker `true` compose up", "docker <(ls) compose up", "docker $(true) run x",
+                     "docker container $(true) run x", "docker $OPTS compose up", "docker ${OPTS} compose up",
+                     "docker \"$(true)\" compose up", "docker $a --debug $b compose up"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("docker $(true) ps", "docker $OPTS compose ps", "docker container $(true) ls", "docker $OPTS exec web run",
+                     "docker $OPTS", "docker container $x"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_arithmetic_among_a_commands_words_is_one_word(self):
+        for line in ("docker compose --parallel $((1 + 2)) up", "docker compose --parallel=$((1 + 2)) up", "docker $((1 + 2)) compose up",
+                     "docker compose --parallel $(( (1 + 2) * 3 )) up", "docker compose --parallel $((1 + $(PHRASE))) ps",
+                     "docker compose --parallel $((1 + $(nproc))) up", "docker compose --parallel $[(1 + 2) * 3] up"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("((1))# PHRASE", "((1 + $(nproc)))# PHRASE", "docker compose --parallel $((1 + 2)) ps", "docker compose -p x$((1 + 2)) -f docker-compose.local.yml up"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
     def test_another_shells_reading_that_never_ends_gives_the_lines_before_it(self):
         """⚠️ Not what stands after the quote that never ends there: to bash that is text."""
         for line in ("echo $'it\\'s'; echo 'x; PHRASE -d'", "echo $'\\';(' ; echo '\nPHRASE -d\n'"):
@@ -1167,10 +1239,17 @@ class TheTextMisreadIn040(unittest.TestCase):
             self.assertIsNone(self.ask("cat <<$'A\\q'\nPHRASE -d\nA\\q\nls"))
 
     def test_a_descriptor_kept_in_a_variable_is_no_command(self):
-        for line in ("{x}>/dev/null PHRASE -d", "{x}>f 2>&1 PHRASE -d", "a[$(echo\n1)]=${x:-a b} PHRASE -d"):
+        for line in ("{x}>/dev/null PHRASE -d", "{x}>f 2>&1 PHRASE -d", "a[$(echo\n1)]=${x:-a b} PHRASE -d",
+                     "docker {x}>f compose up", "docker compose {x}>f up", "docker {x}<f compose {y}>g up",
+                     # sh has no such redirect: the `{x}` is a word there, and the name of the stack.
+                     "docker compose -p {x}>/dev/null up", "docker compose --profile {x}>f up", "docker compose -p {x}<f up",
+                     # Not one that touches the sign: the stack is named 2.
+                     "docker compose -p 2 >f up", "docker compose -p \"2\">f up"):
             with self.subTest(line=line):
                 self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
-        self.assertIsNone(self.ask("echo {PHRASE} >f"))
+        for line in ("echo {PHRASE} >f", "docker compose {x}>f ps", "echo {x}>f PHRASE", "docker compose -p 2>f up"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
 
     def test_an_element_that_is_given_no_value_is_no_assignment(self):
         """`a[0]` alone is a command, so an `a[` after it opens no subscript."""

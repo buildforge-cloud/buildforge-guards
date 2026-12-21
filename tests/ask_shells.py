@@ -14,6 +14,9 @@ words. That folder is the root of namespaces of its own (`unshare`), with no
 network, no other process and nothing of yours in it, read-only but for a
 scratch folder. If one of those cannot be had, nothing is run.
 
+⚠️ **Every variable is unset there**, so a call that is live only with one set
+(`${X:+docker} compose up`) is taken for harmless: read what is newly recorded.
+
 Linux only, with bash, dash and unshare. CI does not run it: the calls are
 made at random, and a runner may forbid user namespaces.
 """
@@ -33,13 +36,34 @@ import test_compose_guard_corpus as corpus  # noqa: E402
 
 TOOLS = ("bash", "dash", "cat", "env", "timeout", "nice", "nohup", "setsid", "xargs", "find", "ls", "mkdir", "mktemp",
          "sleep", "true")
+COPIES = {"sh": "dash", "zsh": "bash", "ksh": "bash"}
+# ⚠️ A wrapper that fails on its options, or is not there, runs no docker, and
+# the call looks harmless. So each of these goes on to the first word that is a
+# program here, past its options and their values. With none left sudo and doas
+# read their input as a shell, as `sudo -i` does. That errs toward running: a
+# LIVE behind `doas -C`, which only checks a config, or `su -c x <<A` may be text.
+TO_ITS_PROGRAM = '#!/bin/bash\nwhile [ $# -gt 0 ] && ! [ -f "/bin/${1##*/}" ]%s; do shift; done\n'
 STUBS = {
-    # One file a run, named after the call's folder: its words, each ended by a NUL.
+    # One file a run, named after the call's folder: its name and words, each ended by a NUL.
     **dict.fromkeys(("docker", "docker-compose"),
-                    "#!/bin/bash\nprintf '%s\\0' \"$@\" > \"$(/bin/mktemp /log/${PWD##*/}.XXXXXXXX)\"\n"),
-    **dict.fromkeys(("sudo", "doas"), '#!/bin/bash\n"$@"\n'),
+                    "#!/bin/bash\nprintf '%s\\0' \"${0##*/}\" \"$@\" > \"$(/bin/mktemp /log/${PWD##*/}.XXXXXXXX)\"\n"),
+    **dict.fromkeys(("sudo", "doas"), TO_ITS_PROGRAM % "" + '[ $# -gt 0 ] || exec /bin/sh\n"$@"\n'),
+    **dict.fromkeys(("stdbuf", "time"), TO_ITS_PROGRAM % "" + '"$@"\n'),
+    # watch runs its words joined, or the one string they are.
+    "watch": TO_ITS_PROGRAM % ' && [[ $1 != *" "* ]]' + '/bin/sh -c "$*"\n',
+    "su": '#!/bin/bash\nfor word; do\n  word=${word#--*command=}; word=${word#-c}\n'
+          '  [[ $word != *" "* ]] || /bin/sh -c "$word"\ndone\nexec /bin/sh\n',
     **dict.fromkeys(("git", "gh", "grep", "python3"), "#!/bin/bash\n:\n"),
 }
+PROGRAMS = {*TOOLS, *COPIES, *STUBS}
+UP = corpus.UP
+# Do the shells and the stubs work at all? An empty answer would look harmless.
+RUN = (f"{UP} -d", "docker-" + "compose up -d", f"sudo -u root {UP}", f"sudo -E -- {UP}", f"sudo -i <<A\n{UP}\nA", f"doas -u me {UP}",
+       f"stdbuf -oL {UP}", f"/usr/bin/time -f x {UP}", f"watch -n 5 '{UP}'", f"watch {UP}", f"su - me -c '{UP}'",
+       f"su -c'{UP}'", f"su me <<A\n{UP}\nA", f"zsh -c '{UP}'", f"ksh <<<'{UP}'", f"env -u A timeout -k 1 2 nice -n 5 {UP}",
+       f"ls | xargs {UP}", f"find / -maxdepth 0 -exec {UP} \\;", f"nohup setsid {UP}")
+RUN_NOTHING = (f"echo '{UP}'", f"sudo -u root echo '{UP}'", "docker compose ps", "docker-" + "compose ps", f"su -c 'echo {UP}'",
+               f"watch 'echo {UP}'", f"cat <<A\n{UP}\nA")
 # As each shell is asked. The last one takes any command it does not have for one
 # that did its work, so a `&&` after a word cut in two hides nothing.
 SHELLS = {"bash": "bash", "dash": "dash", "bash, each command known": "bash"}
@@ -71,14 +95,16 @@ def build(jail: Path) -> None:
             target = jail / library.lstrip("/")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(library, target)
-    shutil.copy(jail / "bin" / "dash", jail / "bin" / "sh")
+    for name, shell in COPIES.items():
+        shutil.copy(jail / "bin" / shell, jail / "bin" / name)
     for name, script in {**STUBS, "../driver": DRIVER, "../known": KNOWN, "../this-is-the-jail": ""}.items():
         (jail / "bin" / name).write_text(script, encoding="utf-8")
         (jail / "bin" / name).chmod(0o755)
 
 
 def ask(calls: list[str], shell: str) -> dict[str, list[list[str]]]:
-    """The calls in which this one of SHELLS ran docker, each with docker's words."""
+    """The calls in which this one of SHELLS ran docker or docker-compose, each
+    with the words of its runs, the program's name first."""
     with tempfile.TemporaryDirectory() as folder:
         jail = Path(folder) / "jail"
         jail.mkdir()
@@ -112,15 +138,14 @@ def live(calls: list[str]) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for shell in SHELLS:
         for call, runs in ask(calls, shell).items():
-            if any(corpus.compose_guard.judge_docker(words, {}, None) for words in runs):
+            if any(corpus.compose_guard.judge(words, {}, None, 0) for words in runs):
                 found.setdefault(call, []).append(shell)
     return found
 
 
 def main() -> int:
-    # Do the shells and the stub work at all? An empty answer would look harmless.
-    if set(live(["docker " + "compose up -d", "echo 'docker " + "compose up'", "docker compose ps"])) != {"docker " + "compose up -d"}:
-        sys.exit("ask_shells.py: the jail does not tell a live call from text, so nothing is known")
+    if wrong := set(live([*RUN, *RUN_NOTHING])) ^ set(RUN):
+        sys.exit(f"ask_shells.py: the jail does not tell a live call from text, so nothing is known: {sorted(wrong)}")
     tag = corpus.last_release()
     if tag is None:
         sys.exit("ask_shells.py: no release tag here to compare with")

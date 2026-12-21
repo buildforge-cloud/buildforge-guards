@@ -47,6 +47,9 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
 - the same command in backticks or in a `$(...)`, in double quotes and as a
   variable's value too, and one with such a part among its own words:
   `docker compose $(cat opts) up`
+- the same command behind or among words the shell fills in, since they may be
+  a wrapper, options or nothing: `$SUDO docker compose up`, `docker $OPTS
+  compose up`, `docker compose -p x ${FILE:+-f $FILE} up`
 - a call that bash and sh read in two ways, when one of the two would run
   such a command: which shell reads the call is not known
 
@@ -72,7 +75,8 @@ It does not catch everything. These are allowed today:
 
 - `-p` and `-f` naming your real compose file (`-p x -f docker-compose.yml`),
   unless `.claude/guards.json` lists that file (see below), and with a
-  variable that turns out empty: `docker compose -p "$NAME" -f "$FILE" up -d`
+  variable or a `$(...)` that turns out empty: `docker compose -p "$NAME" -f
+  "$FILE" up -d`
 - `docker stop`, `docker kill`, `docker restart` and `docker rm -f` on a
   container by name: outside compose, only `run` and `create` are guarded
 - a command behind a program the list above does not name, such as
@@ -86,7 +90,7 @@ It does not catch everything. These are allowed today:
   be read alone: the guard does not find the end of the body
 - commands you run yourself: it sees only the agent's Bash calls
 
-And it denies six harmless forms:
+And it denies seven harmless forms:
 
 - `-p` and `-f` after the subcommand, as in `docker compose up -d -p x -f
   local.yml`. Compose accepts that, but after the subcommand `-p` and `-f` can
@@ -101,6 +105,9 @@ And it denies six harmless forms:
   too.
 - such a command as plain words after an unquoted `$(...)` or `$((...))`, as in
   `echo $(date) docker compose up -d`: put the words in quotes.
+- such a command after a variable that holds another program, as in `$SSH
+  docker compose up -d`: the guard does not know what it holds. Put the command
+  in quotes: `$SSH 'docker compose up -d'`.
 - a heredoc in a `$(...)` that closes on the same line, `echo $(cat <<EOF)`,
   with such a command in the lines after it: bash takes them for its body, sh
   runs them.

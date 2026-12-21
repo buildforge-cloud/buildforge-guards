@@ -51,9 +51,10 @@ before its subcommand; the string a shell's `-c`, `eval`, `su -c` or `watch`
 runs, read as a command line of its own; the command after `watch -x` and
 find's `-exec`, wherever it stands among find's tests; a heredoc or a
 here-string (`<<<`) fed to a shell, or to `su`, `sudo -i` or `doas -s`;
-what backticks or a `$(...)` run, in double quotes too; and each command
-after `|&` or an operator glued to another (`)&&`), in a `<(...)` or
-`>(...)`, or behind a redirect that stands before it.
+what backticks or a `$(...)` run, in double quotes too; the command after a
+word the shell fills in (`$SUDO`), and docker's subcommand after one; and
+each command after `|&` or an operator glued to another (`)&&`), in a
+`<(...)` or `>(...)`, or behind a redirect that stands before it.
 
 What is quoted, in a comment or in `$((...))` is text, never an operator or a
 heredoc: see scan(). Where bash and sh read a call in two ways, it is read in
@@ -304,7 +305,8 @@ PAIRED = ("))", "$))", "@)")
 TEST_ENDS = re.compile(r"\]\]" + END)
 MATCHES = re.compile(r"=~(?=\s)")  # after it a `(` in a `[[ ]]` opens a pattern
 FUNCTION = re.compile(r"\([ \t]*\)")  # the `()` of `f() {`
-DESCRIPTOR = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})(?=[<>])")  # the `2` of `2>f`
+# The `2` of `2>f`, and the `{x}` of `{x}>f`, which keeps the number in x.
+DESCRIPTOR = re.compile(r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})(?=[<>])")
 # The backtick that closes another: one with an even run of backslashes before it.
 BACKTICK = re.compile(r"(?<!\\)(?:\\\\)*`")
 # `$'...'`, where a backslash escapes a quote, as in no other single quotes.
@@ -331,7 +333,7 @@ def other_readings(command: str) -> list[dict[str, bool]]:
     """scan()'s options for each other reading this call may have."""
     command = command.replace("\\\n", "")
     readings = []
-    if any(sign in command for sign in ("<<", "[", "$'", "((", "case")):
+    if any(sign in command for sign in ("<<", "[", "$'", "((", "case", "}>", "}<")):
         readings.append({"sh": True})
     if "!(" in command or "=(" in command or ("${" in command and "'" in command):
         readings.append({"bash": True})
@@ -341,9 +343,27 @@ def other_readings(command: str) -> list[dict[str, bool]]:
 
 
 def filled_in(word: str) -> str:
-    """The word as `eval` or a program gets it: `${x:-a b}` gives `a b`, as when
-    x is not set. A `${x}`, whose value is not known, gives its name."""
+    """The word as `eval` or a program gets it when x is not set: `${x:-a b}`
+    gives `a b`. (as_one_word() has it as when x is set.)"""
     return FILLED_SIGN.sub("", word)
+
+
+def as_one_word(text: str) -> str:
+    """The scanned text with a `$` for each `${...}`, or nothing for a `${x+...}`.
+
+    ⚠️ Its words are not always there: `docker compose ${F:+-f $F} up` has no
+    `-f` when F is not set. And nothing in it ends a command: `${x%%;*}`."""
+    kept: list[str] = []
+    depth = at = 0
+    for sign in FILLED_SIGN.finditer(text):
+        if sign[0] == FILLED + "}":
+            depth -= 1
+            at = sign.end()
+            continue
+        if not depth:
+            kept += [text[at:sign.start()], "" if sign[0][-1] == "+" else "$"]
+        depth += 1
+    return "".join(kept) + ("" if depth else text[at:])
 
 
 # Each starts a new command. ⚠️ `if`, `elif`, `while`, `until` and `!` too:
@@ -357,7 +377,6 @@ SEPARATORS = {"&&", "||", ";", ";;", "|", "|&", "(", ")", "<(", ">(", "{", "}", 
 # before it too, and one this set lacks was read as the command itself, with
 # the file it names after it (`>| log docker compose up -d`).
 REDIRECTS = {"<", ">", ">>", ">|", "<>", "<<", "<<<", "<&", ">&", "&>", "&>>"}
-FD_NUMBER = re.compile(r"[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\}")  # `{x}>f` keeps the number in x
 # A pipeline has ended at one of these, unless one of UNENDED is on the line: a
 # compound command, opened here or on an earlier line, or its end, which a
 # heredoc feeds as a whole, or a shell that runs on beside the next command.
@@ -459,6 +478,8 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
     In the text it returns:
 
     - A quoted string and an escaped character has its MARK.
+    - The number before a redirect is cut: a command that starts with one
+      (`2>/dev/null docker ...`) began with the word `2`.
     - A comment is cut, and so is a backslash-newline, which joins two lines.
       ⚠️ Before the word it cuts is read: `the\\<newline>n(ls)` is a `then`.
     - A newline between commands is a `;`: shlex reads it as plain whitespace,
@@ -478,14 +499,14 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
 
     The other three options each ask for one of the other_readings():
 
-    - `sh` has no subscript, `$'...'`, `$[` or `((`, and `time` or `[[` is a
-      plain word there. It ends no heredoc at `EOF)` (see heredoc_body), and
-      gives one in a `$(cat <<A)` no body at all.
+    - `sh` has no subscript, `$'...'`, `$[`, `((` or `{x}>f`, and `time` or
+      `[[` is a plain word there. It ends no heredoc at `EOF)` (see
+      heredoc_body), and gives one in a `$(cat <<A)` no body at all.
     - `bash` quotes with a `'` in a `"${...}"` too, may take `!(a|b)` for a
       pattern, and drops the line on which an array literal is broken.
-    - `whole` reads each `$(...)` as one `$`, among a command's words too: the
-      usual reading takes the word after it for a command, as `$(true) ls` is,
-      and so lost the `up` of `docker compose $(true) up`.
+    - `whole` reads each `$(...)` and `$((...))` as one `$`, among a command's
+      words too: the usual reading takes the word after it for a command, as
+      `$(true) ls` is, and so lost the `up` of `docker compose $(true) up`.
 
     ⚠️ One of these that comes to no end gives the lines before the one that
     does not: a shell runs those before it finds out.
@@ -564,8 +585,13 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
                 if TEST_ENDS.match(command, at):
                     here.state, here.testing = COMMAND, False  # `if [[ x ]] then` needs no `;`
                 here.redirected, here.matches = False, bool(MATCHES.match(command, at))
-            elif where == "=)" or DESCRIPTOR.match(command, at):
+            elif where == "=)":
                 pass  # no word of the command
+            elif (number := DESCRIPTOR.match(command, at)) and not (sh and char == "{"):
+                # ⚠️ Nor is this one, and only here is it known that it touches the
+                # `>`: in `-p 2 >f` the stack is named 2.
+                at = number.end()
+                continue
             elif here.redirected:
                 here.state, here.redirected = PAST_REDIRECT.get(here.state, here.state), False
             else:
@@ -593,7 +619,9 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
         if char == "'" and where != '"' and (bash or where != '"}') and not (sh and where == "$))"):
             if before == "$" and not sh and (ansi := ANSI_STRING.match(command, at)):
                 at = ansi.end()
-                piece = "'" + ansi[1].replace("\\'", "'\\''") + "'"
+                here.out.pop()  # its `$`
+                # What it stands for, up to a NUL, where bash ends it.
+                piece = "'" + unquoted("$" + ansi[0]).split(MARK)[0].replace("'", "'\\''") + "'"
             else:
                 stop = command.find("'", at + 1) + 1
                 if not stop:  # it never ends
@@ -657,8 +685,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
             # Its backslashes go first, then it is read by itself.
             script = command[at + 1:closing.end() - 1]
             scripts.append(re.sub(r'\\([\\`$"])' if here.quotes else r"\\([\\`$])", r"\1", script))
-            # As a command's first word it may leave none, and the next one is run.
-            here.out.append("$()" if word != ARGUMENT else "$")
+            here.out.append("$")
             at = closing.end()
             before = ""
             continue
@@ -667,7 +694,13 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
             # ⚠️ Arithmetic ends in `))`. Any other bash reads again, as a `(` and
             # a `(`: `((ls) && docker ps)`.
             if command.startswith(")", at + 1):
-                pass
+                if whole and command[tried.at] == "$":
+                    out, count = tried.lists[0]
+                    out[count:] = ["$"]
+                    del inside[tried.depth:]
+                    at += 2
+                    before = ""
+                    continue
             elif again > AGAIN:
                 ended = False
             else:
@@ -689,6 +722,8 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
                 piece = "" if here.quotes else char
             else:
                 inside.append(char)
+                if before == "$" and not here.quotes:
+                    here.out.pop()  # the `$` of a `$"..."`
                 piece = "" if here.quotes else MARK + char
                 here.quotes += 1
         elif at not in in_two and (command.startswith("$((", at) or (
@@ -1014,12 +1049,8 @@ def judge_reading(lines: str, reading: tuple[str, list[str], bool], judged: set[
 
     if reason := judge_each(scripts):
         return reason
-    tokens: list[str] = []
-    try:
-        tokenise(text, tokens)
-    except ValueError:
-        ended = False  # a quote that never ends: what stands before it is read
-    if not ended and "\n" in lines:
+    tokens, read_all = tokens_of(text)
+    if not (ended and read_all) and "\n" in lines:
         # ⚠️ **What is left open took the rest of the call unread**, and it may
         # be this guard that lost its place, not the call that is broken: so
         # each line is judged alone too. bash runs the lines before a broken one.
@@ -1027,6 +1058,8 @@ def judge_reading(lines: str, reading: tuple[str, list[str], bool], judged: set[
             return reason
     here: list[list[str]] = []
     commands = simple_commands(tokens, here)
+    if FILLED in text:
+        commands += simple_commands(tokens_of(as_one_word(text))[0], here)
     for words, strings in zip(commands, here):
         # ⚠️ Each command answers for itself only, and the first refusal
         # wins: an allowed `docker compose ps` must not end the reading of
@@ -1041,6 +1074,17 @@ def judge_reading(lines: str, reading: tuple[str, list[str], bool], judged: set[
                 if reason:
                     return reason
     return None
+
+
+def tokens_of(text: str) -> tuple[list[str], bool]:
+    """tokenise(), and whether that came to the end: of a text with a quote that
+    never ends, the tokens before it."""
+    tokens: list[str] = []
+    try:
+        tokenise(text, tokens)
+    except ValueError:
+        return tokens, False
+    return tokens, True
 
 
 def lines_alone(command: str) -> list[str]:
@@ -1065,10 +1109,6 @@ def simple_commands(tokens: list[str], here: list[list[str]] | None = None) -> l
     and the file it names left out: that file is not a command. `here`, when
     given, gets one list per command: the words of its here-strings (`<<<`).
 
-    ⚠️ **And the number before a redirect**: shlex reads `2>/dev/null` as
-    `2`, `>`, `/dev/null`, so a command that started with one began with the
-    word `2`, and the docker after it was never at a command position.
-
     A quoted token equals no operator and no keyword, for its MARK, which
     goes here: the words are what the program gets.
     """
@@ -1084,8 +1124,6 @@ def simple_commands(tokens: list[str], here: list[list[str]] | None = None) -> l
                 continue
         if token in REDIRECTS:
             redirect = token
-            if commands[-1] and FD_NUMBER.fullmatch(commands[-1][-1]):
-                commands[-1].pop()
         elif token in SEPARATORS:
             commands.append([])
             strings.append([])
@@ -1139,10 +1177,16 @@ def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
 
 def unwrap(words: list[str]) -> list[str]:
     """The command itself: past each `VAR=x`, and each wrapper (`sudo -E`,
-    `timeout 60`, `nice -n 5`) with its options, however they are stacked."""
+    `timeout 60`, `nice -n 5`) with its options, however they are stacked.
+    ⚠️ And past each word the shell fills in (`$SUDO`, `$(which sudo)`): it may
+    be a wrapper, or no word at all."""
     while words:
-        if "=" in words[0] and not words[0].startswith("-"):
-            words = words[1:]
+        past = 0
+        while past < len(words) and (
+                words[past].startswith("$") or ("=" in words[past] and not words[past].startswith("-"))):
+            past += 1
+        if past:
+            words = words[past:]
             continue
         name = program(words[0])
         if name not in WRAPPERS:
@@ -1299,11 +1343,19 @@ def judge_find(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | 
 
 
 def judge_docker(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None) -> str | None:
-    """`docker <words>`: past docker's own options to its subcommand."""
-    words = words[options_width(words, DOCKER_OPTIONS):]
-    if words[:1] == ["compose"]:
-        return judge_compose(words[1:], config, cwd)
-    name = words[:2] if words[:1] == ["container"] else words[:1]
+    """`docker <words>`: past docker's own options to its subcommand, and past
+    each word the shell fills in (`$OPTS`), which may be options or no word."""
+    name: list[str] = []
+    index = 0
+    while index < len(words) and name in ([], ["container"]):
+        if width := options_width(words[index:index + 2], DOCKER_OPTIONS):
+            index += width
+            continue
+        if not words[index].startswith("$"):
+            name.append(words[index])
+        index += 1
+    if name == ["compose"]:
+        return judge_compose(words[index:], config, cwd)
     if name and name[-1] in DOCKER_CREATES:
         return f"`docker {' '.join(name)}` creates a container on a machine that may run live ones."
     return None
