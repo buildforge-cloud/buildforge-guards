@@ -342,6 +342,25 @@ class TheGapsClosedIn020(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNotNone(verdict(command), f"was allowed\n{command}")
 
+    def test_an_assignment_before_the_command_is_one_word(self):
+        """Nothing in a subscript, or in the `${...}` of an assignment, ends
+        its word: every release up to 0.4.1 read the `2]=5` as the command."""
+        for word in ("a[1<<2]=5", "a[1 << 2]=5", "a[1>2]=5", "a[1 + 2]=5", "a[1\n+2]=5", "b=$[1 + 2]", "b=1 a[1<<2]=5",
+                     "2>f a[1<<2]=5", "b=${x:-a b}", "b=${x:-a;b}", "b=${x:-${y:-a b}}"):
+            with self.subTest(word=word):
+                self.assertIsNotNone(verdict(f"{word} docker compose up -d"), f"{word}: was allowed")
+
+    def test_what_runs_inside_such_a_word_is_still_read(self):
+        for word in ("a[$(docker compose up -d)]=5", "b=${x:-$(docker compose up -d)}", "b=$[ $(docker compose up -d) ]"):
+            with self.subTest(word=word):
+                self.assertIsNotNone(verdict(word), f"{word}: was allowed")
+
+    def test_a_default_that_is_no_assignment_is_read_as_before(self):
+        self.assertIsNotNone(verdict("eval ${x:-a; docker compose up -d}"), "eval runs it")
+        for line in ("b=${x:-a b} docker compose ps", "a[1<<2]=5 docker ps", "b=${x:-docker compose up -d} ls"):
+            with self.subTest(line=line):
+                self.assertIsNone(verdict(line), f"was denied\n{line}")
+
     def test_what_was_denied_already_still_is(self):
         for label, command in KEPT.items():
             with self.subTest(label=label):
@@ -625,8 +644,12 @@ MISREAD = {
     "after a heredoc in a quoted backtick": "echo \"`cat <<A\na \"b\nA\n`\" && PHRASE -d",
     "after a heredoc behind a ( ) in \"$( )\"": "echo \"$( (ls); cat <<A\na \"b\nA\n)\" && PHRASE -d",
     # 0.4.1 allowed each of these, and 0.4.0 refused it, but for those marked.
-    # LOST is a call the guard loses its place in, so each line is judged alone.
+    # LOST is a call the guard loses its place in, so each line is judged alone:
+    # one with an end word of `$( )` in each other, deeper than it reads.
     "an escaped backslash after an end word with a $( )": "cat <<$(x)\nhi\n$(x)\necho C:\\\\\nPHRASE -d",
+    # Each `[a]` was looked at to the line's end, which left no look for the shifts.
+    "shifts after many `[` in an array literal": "a=(" + "[a] " * 1000 + ")\necho $((1<<2))\nb[1<<2]=5\nPHRASE -d",
+    "a shift in a subscript of over 1,000 characters": "a[" + "1+" * 600 + "1<<2]=5\nPHRASE -d",
     "a line after an escaped backslash": "LOSTecho C:\\\\\nPHRASE -d",
     "a line after two escaped backslashes": "LOSTecho C:\\\\\\\\\nPHRASE -d",
     "a line after a comment that ends in a backslash": "LOSTls # C:\\\nPHRASE -d",  # no release refused it
@@ -651,6 +674,8 @@ MISREAD = {
     "a shift in a subscript after a $( )": "b=$(ls) a[1<<2]=5\nPHRASE -d",
     "a shift in a subscript after an array literal": "b=(1) a[1<<2]=5\nPHRASE -d",
     "a shift in a subscript after a redirect": ">f a[1<<2]=5\nPHRASE -d",
+    "a shift in a subscript after a numbered redirect": "2>/dev/null a[1<<2]=5\nPHRASE -d",
+    "a shift in a subscript after a named redirect": "{fd}>/dev/null a[1<<2]=5\nPHRASE -d",
     "a shift in an array literal's later line": "a=(\n[1<<2]=5\n)\nPHRASE -d",
     "the word esac after the word in, as arguments": (
         "x=\"$(case b in a) echo in esac ;; b) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
@@ -660,6 +685,8 @@ MISREAD = {
         f"x=\"$({start} case a in a) cat <<'A'\ndon't \"\nA\n;; esac{end})\"; PHRASE -d")
        for start, end in {
            "f()": "", "time": "", "coproc": "", "!": "", "f() {": "; }", "function f {": "; }", "coproc c {": "; }",
+           "time -p": "", "time --": "", "[[ a < b ]] &&": "", "coproc c": "", "function f": "", "if true; then\\\n": "; fi",
+           "for i \\\ndo": "; done", "for i\ndo": "\ndone", "coproc": "", "time !": "",
            "ls\n": "", "select i do": "; done", "if false; then ls; elif": "; then ls; fi",
            "until": "; do break; done",
            "for i do": "; done", "for i in 1; do": "; done", "for ((;;)) do": "; done",
@@ -668,6 +695,17 @@ MISREAD = {
            "ls;": "", "ls &&": "", "for i in 1; do\n" + " " * 40: "\ndone", "x=1;": "",
            "while": "; do break; done", "if ! ": "; then ls; fi", "select i in a; do": "; done",
        }.items()},
+    **{f"a case on {subject} in \"$( )\"": (
+        f"x=\"$(case {subject} a) ls;; *) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d")
+       for subject in ("$((1+1)) in", "$(echo b case x in y) in", "$(echo $(echo b)) in", "\"$(echo \"b c\")\" in", "${x:-b c} in", "`echo b c` in",
+                       "'b c' in", "b\\ c in", "b\nin", "b \\\nin", "b in\\\n", "in in")},
+    "an empty case with its `in` on the next line": (
+        "echo \"$(case a\nin esac; ls)\"\nPHRASE -d"),
+    "a case in a $( ) in a [[ ]]": (
+        "[[ -n \"$(case a in a) cat <<'A'\ndon't \"\nA\n;; esac)\" ]]; PHRASE -d"),
+    "the words `]] case x in` as arguments in \"$( )\"": "echo \"$(echo ]] case x in y)\"\nPHRASE -d",
+    "a shift after $(( )) nested very deep": (
+        "echo " + "$((" * 700 + "1" + "))" * 700 + "\necho $((1<<2))\nPHRASE -d"),
     "a case in a <( ) in \"$( )\"": (
         "x=\"$(cat <(case a in a) ls;; esac); cat <<'A'\ndon't \"\nA\n)\"; PHRASE -d"),
     "a comment right after a function's ( )": "f()#don't\n{ ls; }\nPHRASE -d",
@@ -679,10 +717,17 @@ MISREAD = {
     "a # right after a $(( ))": "echo $((1))#1 && PHRASE -d",
     "a # right after a <( )": "cat <(ls)#1 ; PHRASE -d",
     "a # right after an array literal": "a=(b)#1 && PHRASE -d",
+    "a # that starts a choice in a @( )": "[[ '#b' == @(a|#b) ]] && PHRASE -d",
+    "a # that starts a choice in a [[ ]]": "[[ '#b' =~ (a|#b) ]] && PHRASE -d",
+    "a comment that ends at a backtick after an escaped backslash": "echo `ls # C:\\\\` && PHRASE -d",
+    "a heredoc that ends at a backtick after an escaped backslash": "echo `cat <<A\nx\\\\`\nPHRASE -d",
     "a # right after a @( )": "shopt -s extglob\necho @(a)#1 && PHRASE -d",
     # Nor these: the quote in the body stayed open, and hid what came after.
     "an end word with a blank in a $( )": "cat <<$(x y)\ndon't\n$(x y)\nPHRASE -d",
     "an end word with a $( ) in a $( )": "cat <<a$(x $(y))b\ndon't\na$(x $(y))b\nPHRASE -d",
+    **{f"an end word of {word}": f"cat <<{word}\ndon't\n{word}\nPHRASE -d"
+       for word in ("$[1 + 2]", "$(x $(y $(z)))", "$(((1)+((2)*3)))", "$(x 'y)')", "$(x \"y )\")", "$(x y\\))", "${x:-a ${y:-b c}}", "$(x " * 19 + "$(y)" + ")" * 19,
+                    "${x:-'a }'}")},
     "an end word with a blank in a ${ }": "cat <<${x:-a b}\ndon't\n${x:-a b}\nPHRASE -d",
     "an end word with a blank in backticks": "cat <<`x y`\ndon't\n`x y`\nPHRASE -d",
     "a heredoc in backticks with no line of its own": "echo `cat <<A`\nPHRASE -d",
@@ -698,7 +743,8 @@ MISREAD = {
     "an EOF) after a tab, which ends none without <<-": (
         "x=\"$(cat <<'EOF'\n\tEOF)\"\nEOF\n)\" ; PHRASE -d"),
 }
-MISREAD = {label: template.replace("LOST", "cat <<$(x $(y $(z)))\nhi\n$(x $(y $(z)))\n")
+DEEP = "$(x " * 21 + "$(y)" + ")" * 21
+MISREAD = {label: template.replace("LOST", f"cat <<{DEEP}\nhi\n{DEEP}\n")
            for label, template in MISREAD.items()}
 
 # The ones whose end the guard cannot find: only reading by line denies them.
@@ -858,9 +904,10 @@ class TheTextMisreadIn040(unittest.TestCase):
         self.assertLess(ANSWERED_IN, hook_limit)
         for text in ("((" * 10_000, "echo " + "$(cat <<A\nx\nA\n) " * 400,
                      "echo " + "\"$(cat <<A\nx\nA\n)\" " * 4000, "case " + "$(a)" * 40 + " x",
-                     "a=(" + "[ 'a " * 5000, "case x in " * 5000, "cat " + "<<$(a" * 4000,
+                     "a=(" + "[ 'a " * 5000, "case x in " * 5000, "cat " + "<<$(a" * 4000, "cat " + "<<$[a " * 10_000,
                      "echo " + "\"$(cat <<A\nx\nA)\" " * 4000, "echo " + "`cat <<A\nx\nA` " * 4000,
-                     "echo 'a\n" + "ls # \\\n" * 4000):
+                     "echo 'a\n" + "ls # \\\n" * 4000, "echo " + "\"$((\" " * 5000,
+                     "echo `echo " + "\\`a\\` bbbbb " * 3500 + "`"):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 done = run_guard({"tool_input": {"command": text + "\ndocker compose up -d"}},
@@ -873,6 +920,11 @@ class TheTextMisreadIn040(unittest.TestCase):
         for line in ("case a in a) ls;; esac", "echo in case x in y", "x=$(case a in a) ls;; esac)",
                      "case a in esac", "case a in a) esac", "echo \"${x:-it's}\"",
                      # `case x in` as arguments: no command starts there.
+                     "cat <<$[1 + 2]\ndon't\n$[1 + 2]", "cat <<$(x $(y $(z)))\ndon't\n$(x $(y $(z)))",
+                     "7z case x in y", "case a\nin esac", "a[$(ls)]=5", "case <(echo b case x in y) in a) ls;; esac",
+                     "[[ a && case == b ]]", "[[ a != ]]b && case == c ]]",
+                     "echo ]] case x in y", "[[ a ]]; echo ]] case x in y", "2>f case x in y",
+                     "for x in case y in z; do ls; done", "echo time -p case x in y",
                      "echo to do case x in y", "echo and then case x in y", "echo { case x in y",
                      "echo ! case x in y", "echo -do case x in y", "echo what if case x in y",
                      "echo \\; case x in y", "echo \\( case x in y", "echo " + " " * 30 + "case x in y",
@@ -899,7 +951,7 @@ class TheTextMisreadIn040(unittest.TestCase):
 
     def test_a_line_continued_by_a_backslash_is_an_argument_still(self):
         """The odd run beside the even one: bash joins these lines."""
-        for line in ("echo C:\\", "echo C:\\\\\\"):
+        for line in ("echo C:\\", "echo C:\\\\\\", "echo a\\\n#b \\"):
             with self.subTest(line=line):
                 lost = MISREAD["a line after an escaped backslash"].split("echo")[0]
                 self.assertIsNone(self.ask(f"{lost}{line}\nPHRASE -d"), f"was denied\n{line}")
