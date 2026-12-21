@@ -52,7 +52,8 @@ runs, read as a command line of its own; the command after `watch -x` and
 find's `-exec`, wherever it stands among find's tests; a heredoc or a
 here-string (`<<<`) fed to a shell, or to `su`, `sudo -i` or `doas -s`;
 what backticks or a `$(...)` run, in double quotes too; the command after a
-word the shell fills in (`$SUDO`), and docker's subcommand after one; and
+word the shell fills in (`$SUDO -E`, `$SHELL -c`, `$FIND . -exec`), and docker's
+subcommand after one; the words a brace expansion gives (`{sudo,docker}`); and
 each command after `|&` or an operator glued to another (`)&&`), in a
 `<(...)` or `>(...)`, or behind a redirect that stands before it.
 
@@ -79,7 +80,7 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 
 # Where a project tunes this guard, relative to its root.
 CONFIG = Path(".claude") / "guards.json"
@@ -150,6 +151,16 @@ WRAPPERS = {
     "nohup": set(),
     "setsid": set(),
 }
+# sudo's options that take none. What stands after a variable is read as sudo's
+# only when sudo has each option: in `$NPM --prefix docker run build` it has not.
+SUDO_FLAGS = {*("-" + letter for letter in "ABEHKNPSVbehiklnsv"), "--askpass", "--background", "--bell", "--edit", "--help",
+              "--list", "--login", "--no-update", "--non-interactive", "--preserve-env", "--preserve-groups",
+              "--remove-timestamp", "--reset-timestamp", "--set-home", "--shell", "--stdin", "--validate", "--version"}
+# ⚠️ **What `$x` is taken for, beside no word at all**: sudo, the wrapper named
+# before it (NAMED: `nice $N -n 5 docker ...`), a shell (`$SHELL -c '...'`), or
+# a find, for its `-exec`. See unwrap().
+NAMED = "the wrapper named before it"
+HELD = ("sudo", NAMED, "sh", "find")
 # docker's own options before its subcommand that take a value (`docker --context prod compose up`).
 DOCKER_OPTIONS = {"-c", "--context", "--config", "-H", "--host", "-l", "--log-level",
                   "--tlscacert", "--tlscert", "--tlskey"}
@@ -285,9 +296,11 @@ BRACKET = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|([(\[{])|[)\]}]""", re.DO
 # argument; an assignment or the command, after a redirect that an assignment
 # stands before, where `a[` opens no subscript; the same after an assignment;
 # the same after a redirect; a command's first word, the only place where
-# `case`, `do` or `{` is a keyword; or the `in` of a `case`. Up to 0.4.1 the
-# text just before it was looked at, so `echo to do case x in y` opened a case.
-ARGUMENT, LATE, ASSIGNMENT, REDIRECTED, COMMAND, IN = range(6)
+# `case`, `do` or `{` is a keyword; the `in` of a `case`; or, in sh, what follows
+# one of CLOSERS: a keyword still, past a redirect too (`fi >f esac`). Up to 0.4.1
+# the text just before it was looked at, so `echo to do case x in y` opened a case.
+ARGUMENT, LATE, ASSIGNMENT, REDIRECTED, COMMAND, IN, CLOSED = range(7)
+CLOSERS = {"esac", "fi", "done", "}"}  # and the `)` of a `( )`
 PAST_REDIRECT = {COMMAND: REDIRECTED, ASSIGNMENT: LATE}
 ASSIGNS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")  # `a[0]=x` is one from its `]` on
 JOINED = 4096  # how much of the lines a backslash joins to a heredoc's line is kept
@@ -326,6 +339,15 @@ FILLED_SIGN = re.compile(FILLED + r"(?:\}|\$\{(?:(?:\w+|[@*?!$-])(?:\[[^\]\1]*\]
 # A word with nothing of its own: `$x`, `$1$2`, or the `$` scan() leaves for a `$(...)`.
 # ⚠️ `$$` is two of those here. With a second way to read it, 40 of them took over 10 s.
 FILLED_WORD = re.compile(r"(?:\$(?:\w+|[@*#?!-])?)+")
+# What in_braces() reads a scanned text by: a quoted string, an escaped character,
+# the start or the end of a `${...}`, a sign that counts there, or any other text.
+BRACE_PIECE = re.compile(r"""\x00(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.)|\x01(?:\$\{|\})|\.\.|[^\s;&|()<>{},.\x00\x01]+|.""", re.DOTALL)
+SEQUENCE = re.compile(r"\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?\}")
+# How many characters it may look at again or write anew, in one word and in one
+# call. ⚠️ 40 `{a,b}` in a row are 2 ** 40 words. What is past that stays as
+# written, but a word that takes all of its own leaves the ones after it theirs.
+WORD_ROOM = 5_000
+ROOM = 100_000
 # What a backslash and a letter stand for in `$'...'`.
 ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
            "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -367,6 +389,98 @@ def as_one_word(text: str) -> str:
             kept += [text[at:sign.start()], "" if sign[0][-1] == "+" else "$"]
         depth += 1
     return "".join(kept) + ("" if depth else text[at:])
+
+
+def in_braces(text: str, room: list[int]) -> str:
+    """The scanned text with each brace expansion written out, as bash, zsh and
+    ksh do before anything else: `{sudo,docker} up` is `sudo docker up`.
+
+    ⚠️ `$x{,}` is `$x $x`, and `{,}` no word at all. A word that was written out
+    gets a MARK, since none of its words is a keyword: `{do,docker}`. `room` holds
+    how many characters are left for this, and is counted down."""
+    if "{" not in text or not ("," in text or ".." in text):
+        return text
+    out: list[str] = []
+    word: list[str] = []
+    depth = 0  # of the `${...}` it is in: bash writes nothing out there, and it is one piece of the word
+
+    def end_of_word() -> None:
+        made = []
+        if "{" in word:
+            own = [start := min(WORD_ROOM, room[0])]
+            made = brace_words(word, own)
+            room[0] -= start - own[0]
+        whole = "".join(word)
+        out.append(whole if made in ([], [whole]) else " ".join(MARK + one for one in made if one))
+        word.clear()
+
+    for match in BRACE_PIECE.finditer(text):
+        piece = match[0]
+        if depth:
+            word[-1] += piece
+        elif piece in WORD_START:
+            end_of_word()
+            out.append(piece)
+        else:
+            word.append(piece)
+        depth += (piece == FILLED + "${") - (piece == FILLED + "}")
+    end_of_word()
+    return "".join(out)
+
+
+def brace_words(word: list[str], room: list[int]) -> list[str]:
+    """The words bash makes of this one, which is given in BRACE_PIECEs. Of a
+    `{1..9}` the first and the last."""
+    made = [""]
+    at = 0
+    while at < len(word):
+        start = at
+        while at < len(word) and word[at] != "{":
+            at += 1
+        choices = ["".join(word[start:at])]
+        if at == start:
+            choices, at = brace_choices(word, at, room)
+        product = []
+        for one, choice in ((one, choice) for one in made for choice in choices):
+            if room[0] < 0:
+                break
+            product.append(one + choice)
+            room[0] -= len(product[-1]) + 1
+        made = product
+    return made
+
+
+def brace_choices(word: list[str], at: int, room: list[int]) -> tuple[list[str], int]:
+    """What the `{` at `at` gives, and the place after its end. ⚠️ As in bash, a
+    `}` ends it only after a comma or a `..`: `{a},b}` is `a}` and `b`. And the
+    `{` of a `{}` opens nothing."""
+    level = 0
+    parts = [at + 1]  # where each choice starts
+    dots = closed = False
+    end = at
+    opens = word[at + 1:at + 2] != ["}"] and room[0] > 0
+    for end in range(at + 1, len(word) if opens else 0):
+        piece = word[end]
+        if piece == "{":
+            level += 1
+        elif piece == "}" and level:
+            level -= 1
+        elif piece == "}" and (dots or parts[1:]):
+            closed = True
+            break
+        elif piece == "," and not level:
+            parts.append(end + 1)
+        elif piece == ".." and not level:
+            dots = True
+    room[0] -= end - at
+    if not closed:
+        return ["{"], at + 1
+    if parts[1:]:
+        return [made for start, stop in zip(parts, [*parts[1:], end + 1])
+                for made in brace_words(word[start:stop - 1], room)], end + 1
+    whole = "".join(word[at:end + 1])
+    sequence = SEQUENCE.fullmatch(whole)
+    return list(dict.fromkeys(sequence.groups())) if sequence else [whole], end + 1
 
 
 # Each starts a new command. ⚠️ `if`, `elif`, `while`, `until` and `!` too:
@@ -526,6 +640,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
     sums: list[Attempt] = []  # the `((` and `$((` open now
     in_two: set[int] = set()  # the places of those that turned out to be a `(` and a `(`
     again = 0
+    room = [ROOM]  # for the braces on the lines of its heredocs, all together
     whole_lines = [(one, 0) for one in (here.out, texts, scripts)]  # what each held at the last newline with nothing open
 
     def substitute() -> None:
@@ -549,7 +664,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
             return ")"
         texts.append("".join(left.out))
         # Its line says who reads them: the text around it no longer does.
-        fed = fed_to_shell("".join(left.out[left.line_start:]), len(left.heredocs), "")
+        fed = fed_to_shell("".join(left.out[left.line_start:]), len(left.heredocs), "", room)
         here.heredocs += [(*heredoc[:3], feeds, True) for heredoc, feeds in zip(left.heredocs, fed)]
         return ""
 
@@ -600,7 +715,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
                 here.state, here.redirected = PAST_REDIRECT.get(here.state, here.state), False
             else:
                 word = here.state
-                if word == COMMAND and (opened := RESERVED.match(command, at)):
+                if word in (COMMAND, CLOSED) and (opened := RESERVED.match(command, at)):
                     reserved = opened[0]
                 if (sh and reserved in BASH_ONLY) or (bash and command.startswith("!(", at)):
                     reserved = ""
@@ -610,7 +725,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
                 elif here.later is not None:
                     here.state, here.later = here.later, None
                 elif reserved or word == IN:
-                    here.state = COMMAND
+                    here.state = CLOSED if sh and reserved in CLOSERS else COMMAND
                 elif word == ARGUMENT or not ASSIGNS.match(command, at):
                     here.state = ARGUMENT
                 elif word != LATE:
@@ -667,7 +782,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
                 if reads:
                     here.out[here.line_start:] = [line]  # joined once, however many heredocs it holds
                 told = [feeds for *_, feeds, _ in due]
-                fed = iter(fed_to_shell(line, told.count(None), command[at:line_end(command, at)]))
+                fed = iter(fed_to_shell(line, told.count(None), command[at:line_end(command, at)], room))
                 scripts.extend(body for body, feeds in zip(bodies, told) if (next(fed) if feeds is None else feeds))
             before = "\n"
             if not reads:
@@ -782,14 +897,14 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
             elif before == "=":
                 inside.append("=)")
             else:  # where a command starts, a keyword's end too (`then(ls)`), or a function's `()`
-                groups = here.state == COMMAND or FUNCTION.match(command, at)
+                groups = here.state in (COMMAND, CLOSED) or FUNCTION.match(command, at)
                 inside.append(")" if groups else "@)")
         elif char == ")" and where == "$)":
             piece = end_substitution()
         elif char in ")]}" and where[-1:] == char:
             inside.pop()
             if where == ")":
-                here.state = COMMAND
+                here.state = CLOSED if sh else COMMAND
             elif where == "=]" and "=)" not in inside[-1:]:  # `a[0]` alone is a command
                 here.state = ASSIGNMENT if command.startswith(("=", "+="), at + 1) else ARGUMENT
             elif char == "}":
@@ -918,7 +1033,7 @@ def heredoc_body(command: str, at: int, end: str, tabs: bool, joins: bool, glued
     return command[start:], len(command), False
 
 
-def fed_to_shell(line: str, count: int, following: str) -> list[bool]:
+def fed_to_shell(line: str, count: int, following: str, room: list[int]) -> list[bool]:
     """For each of the scanned line's `count` heredocs, in order: may a shell
     read its body as commands (`bash <<EOF`, `sudo -i <<EOF`, `cat <<EOF |
     bash`, see reads_commands)? A line that cannot be read (an open quote:
@@ -930,18 +1045,19 @@ def fed_to_shell(line: str, count: int, following: str) -> list[bool]:
     UNENDED, or a `( )` that is no `$( )`, nothing is known to have ended.
 
     A line that ends in a pipe goes on after the bodies, on the `following`
-    line (`cat <<EOF |`, the body, then `bash`).
+    line (`cat <<EOF |`, the body, then `bash`). `room`: see in_braces().
     """
+    line = in_braces(line, room)
     # Before the words are split: a line can hold thousands of heredocs.
     text = line + following
     for quoting in (MARK, "'", '"', "\\"):  # `bas"h"` is a shell too
         text = text.replace(quoting, "")
-    if not any(name in text for name in STARTS_SHELL):
+    if "{" not in following and not any(name in text for name in STARTS_SHELL):  # `{bas,-}h` is a shell
         return [False] * count
     try:
         tokens = tokenise(line)
         if tokens[-1:] in (["|"], ["|&"]):
-            tokens += tokenise(scan(following)[0])
+            tokens += tokenise(in_braces(scan(following)[0], room))
     except ValueError:
         return [False] * count
     plain = is_plain_list(tokens)
@@ -986,11 +1102,13 @@ def reads_commands(words: list[str]) -> bool:
     starts the user's shell; and for sudo or doas with no command left, as
     `sudo -i`, `sudo -s` or `doas -s`, which start one. (A `sudo -l` or `-v`
     with a heredoc reads none, and is read as if it did: errs toward reading.)"""
-    run = unwrap(words)
-    if not run:
-        return any(program(word) in ("sudo", "doas") for word in words)
-    name = program(run[0])
-    return name in SHELLS or (name == "su" and not su_strings(run[1:]))
+    for run in (unwrap(words, "sudo"), unwrap(words, NAMED)):
+        if not run:
+            return any(program(word) in ("sudo", "doas") for word in words)
+        name = program(run[0])
+        if name in SHELLS or (name == "su" and not su_strings(run[1:])):
+            return True
+    return False
 
 
 def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd: str | None = None,
@@ -1062,8 +1180,12 @@ def judge_reading(lines: str, reading: tuple[str, list[str], bool], judged: set[
             return reason
     here: list[list[str]] = []
     commands = simple_commands(tokens, here)
-    if FILLED in text:
-        commands += simple_commands(tokens_of(as_one_word(text))[0], here)
+    others = [as_one_word(text)] if FILLED in text else []
+    # ⚠️ Beside the text as it stands: dash knows no braces.
+    others += [in_braces(one, [ROOM]) for one in (text, *others)]
+    for other in dict.fromkeys(others):
+        if other != text:
+            commands += simple_commands(tokens_of(other)[0], here)
     for words, strings in zip(commands, here):
         # ⚠️ Each command answers for itself only, and the first refusal
         # wins: an allowed `docker compose ps` must not end the reading of
@@ -1144,9 +1266,21 @@ def program(word: str) -> str:
     return os.path.basename(word)
 
 
-def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None, depth: int) -> str | None:
-    """The reason to deny one command, or None."""
-    words = unwrap(words)
+def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None, depth: int,
+          seen: set[tuple] | None = None) -> str | None:
+    """The reason to deny one command, or None. `seen` holds what was judged of
+    it before. ⚠️ With several readings of each `$x -exec`, eight deep, the same
+    words would be read 4 ** 8 times."""
+    seen = set() if seen is None else seen
+    if (depth, *words) in seen:
+        return None
+    seen.add((depth, *words))
+    usual = unwrap(words)
+    for held in HELD:
+        behind = unwrap(words, held)
+        if behind != usual and (reason := judge(behind, config, cwd, depth, seen)):
+            return reason
+    words = usual
     if not words or depth > NESTING:
         return None
     name = program(words[0])
@@ -1165,13 +1299,13 @@ def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
     if name == "watch":
         runs_as_is, command = watch_command(words[1:])
         if runs_as_is:
-            return judge(command, config, cwd, depth + 1)
+            return judge(command, config, cwd, depth + 1, seen)
         return verdict(" ".join(command), config, cwd, depth + 1)
     if name == "find" or words[0].startswith("-"):
         # ⚠️ A bare `!` is read as the shell's, so the rest of a find arrives
         # as a command of its own, which starts with a predicate (`-name x
         # -exec ...`): no program starts with `-`.
-        return judge_find(words, config, cwd, depth)
+        return judge_find(words, config, cwd, depth, seen)
     if name == "docker-compose":
         return judge_compose(words[1:], config, cwd)
     if name == "docker":
@@ -1179,32 +1313,60 @@ def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
     return None
 
 
-def unwrap(words: list[str]) -> list[str]:
+def unwrap(words: list[str], held: str | None = None) -> list[str]:
     """The command itself: past each `VAR=x`, and each wrapper (`sudo -E`,
     `timeout 60`, `nice -n 5`) with its options, however they are stacked.
     ⚠️ And past each word that is all the shell's to fill in (`$SUDO`, `$(which
-    sudo)`): it may be a wrapper, or no word. `$HOME/bin/docker` is a docker."""
+    sudo)`): it may be a wrapper, or no word. `$HOME/bin/docker` is a docker.
+
+    `held`, one of HELD: what such a word is taken for (`$SUDO -E docker ...`),
+    and NAMED a `VAR=x` too (`sudo A=1 -E docker ...`). ⚠️ Which one it holds is
+    not known, so the caller asks each."""
+    named = None
     while words:
         past = 0
         while past < len(words) and (
                 FILLED_WORD.fullmatch(words[past]) or ("=" in words[past] and not words[past].startswith("-"))):
             past += 1
         if past:
+            filled = any(FILLED_WORD.fullmatch(word) for word in words[:past])
             words = words[past:]
+            holds = named if held == NAMED else held if filled else None
+            if holds and (holds != "sudo" or are_sudos(words)):
+                words = [holds, *words]
             continue
         name = program(words[0])
         if name not in WRAPPERS:
             return words
+        named = name
         if name == "env":
             words = words[:1] + split_strings(words[1:])
         start = 1 + options_width(words[1:], WRAPPERS[name])
         if name == "doas" and any(value_of(word, [], "-C", (), WRAPPERS[name])[0] is not None
                                   for word in words[1:start] if word.startswith("-")):
             return []  # `doas -C <config> cmd` only checks the config: it runs nothing
-        if name == "timeout":
-            start += 1  # its duration
+        if name == "timeout" and not FILLED_WORD.fullmatch("".join(words[start:start + 1])):
+            start += 1  # its duration; but in `timeout $T -k 5 60 docker ...` the `$T` may be no word
         words = words[start:]
     return words
+
+
+def are_sudos(words: list[str]) -> bool:
+    """Does sudo have each option that the words start with?"""
+    index = 0
+    while index < len(words) and words[index].startswith("-") and words[index] != "--":
+        word = words[index]
+        if word.startswith("--"):
+            if word.split("=")[0] not in WRAPPERS["sudo"] | SUDO_FLAGS:
+                return False
+        else:
+            for letter in word[1:]:
+                if "-" + letter in WRAPPERS["sudo"]:
+                    break  # the rest is its value
+                if "-" + letter not in SUDO_FLAGS:
+                    return False
+        index += option_width(word, WRAPPERS["sudo"])
+    return True
 
 
 def split_strings(words: list[str]) -> list[str]:
@@ -1328,7 +1490,7 @@ def watch_command(words: list[str]) -> tuple[bool, list[str]]:
 
 
 def judge_find(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
-               depth: int) -> str | None:
+               depth: int, seen: set[tuple]) -> str | None:
     """Each command find runs: from an `-exec` (FIND_RUNS) to its `\\;`, its
     `{} +`, or the command's end. Each word is read once."""
     index = 0
@@ -1338,7 +1500,7 @@ def judge_find(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | 
             while end < len(words) and words[end] != ";" and not (
                     words[end] == "+" and words[end - 1] == "{}"):
                 end += 1
-            reason = judge(words[index + 1:end], config, cwd, depth + 1)
+            reason = judge(words[index + 1:end], config, cwd, depth + 1, seen)
             if reason:
                 return reason
             index = end

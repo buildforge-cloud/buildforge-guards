@@ -49,7 +49,14 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
   `docker compose $(cat opts) up`
 - the same command behind or among words the shell fills in, since they may be
   a wrapper, options or nothing: `$SUDO docker compose up`, `docker $OPTS
-  compose up`, `docker compose -p x ${FILE:+-f $FILE} up`
+  compose up`, `docker compose -p x ${FILE:+-f $FILE} up`; and past options
+  after such a word, when sudo has them (`$SUDO -E docker compose up`) or the
+  wrapper named before it has (`nice $OPTS -n 5 docker compose up`). What such
+  a word runs as a shell or a find is read too: `$SHELL -c '...'`, `$FIND .
+  -exec docker compose up \;`
+- the same command written with a brace expansion, which bash, zsh and ksh
+  write out first: `{sudo,docker} compose up`, `docker compose {up,-d}`,
+  `$SUDO{,} docker compose up`
 - a call that bash and sh read in two ways, when one of the two would run
   such a command: which shell reads the call is not known
 
@@ -85,6 +92,16 @@ It does not catch everything. These are allowed today:
   a script file, text piped into a shell (`echo '...' | bash`), or a `$(...)`
   or backticks in a heredoc body that no shell reads (bash runs them as it
   fills the body in)
+- a command behind a variable that holds docker itself (`$DOCKER compose up`)
+  or a wrapper whose options sudo does not read the same way (`$NICE -n 5`),
+  and what a heredoc feeds to a shell that a variable starts, as `$SHELL <<EOF`
+  or `$SUDO -i <<EOF`
+- a command written with braces that give over 5,000 characters in one word, or
+  after braces that gave 100,000 in one call: the guard reads those as written
+- in sh alone, a command after a heredoc whose body holds a `$(...)` or
+  backticks with the heredoc's own end word on a line in them, when the
+  command's line cannot be read alone: sh reads on past that line, and the
+  guard ends the body there, as bash does
 - a command after a heredoc whose end word is a `$(...)` that bash writes out
   another way, as `<<$( x)`, which `$(x)` ends, when the command's line cannot
   be read alone: the guard does not find the end of the body
