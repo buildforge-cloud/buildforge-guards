@@ -485,3 +485,77 @@ unread.
 - `changes.d/27.md` is folded into CLAUDE.md's "No names of ours".
 - Plugin 0.7.2: 0.7.1 was never tagged, but `main` has served it. The
   release is tagged after the merge.
+
+## 2026-12-21 -- compose_guard 0.4.2: the forms 0.4.1 read worse than 0.4.0 (#31)
+
+0.4.1 let by 2 live forms that 0.4.0 refused, and refused 2 harmless ones it
+allowed. Each was one case of a wider misreading, so the fix follows bash's own
+rule for it, and not the 4 cases.
+
+- **What a word may be is now kept, not guessed.** 0.4.1 looked at the 20
+  characters before a `case`, so `echo to do case x in y` and `echo \; case x
+  in y` opened one, and `f() case`, `time case` and `coproc case` did not.
+  `scan()` now counts words and holds a `state`: a command's first word, an
+  assignment, an argument or the `in` of a `case`, saved for each `$(...)`.
+  `case`, `esac` and `a[` count only there, and a bare `[` only in an array
+  literal. So `echo [ 'a]='`, `echo a[ 'b]='` and `echo [ # don't a]=` open no
+  subscript.
+- ⚠️ **No pattern can read the word between `case` and `in`**, which may be a
+  `$(echo $(x))` or a `"$(echo "a b")"`. The first version of this change still
+  used one, and the self-review found `case` lost behind 9 such words.
+- **A heredoc in `$(...)` ends at `EOF)"` in bash**, 5.2 at any line that
+  starts with the end word and holds a `)`. sh and zsh read on, so a call that
+  comes to its end their way too is judged both ways. In backticks it ends at
+  the closing one, and an end word may hold a `$(...)`, `${...}`, `$[...]` or
+  backticks, which bash does not run: `cat <<$(x)` is what lost the walk in the
+  first live form.
+- **The net joins a line on an odd run of backslashes only**, and never one
+  that ends in a comment.
+- Found while there, live in bash and allowed by every release: a `#` right
+  after the `)` of `$(x)`, `$((1))`, `<(x)` or `a=(x)` is no comment, so
+  `echo $(date)#1 && ...` hid the rest of its line.
+- An assignment stays one word, so a shift or a space in it hides nothing:
+  `a[1<<2]=5 docker ...` and `b=${x:-a b} docker ...` on one line were allowed
+  by every release.
+- The `(` and `)` after a `((` are paired in one pass and kept. The looks for
+  the end of a `((` or a subscript share 1,000,000 characters for the call, and
+  each may always read 1,000: it was 300 for each `((` and 1,000 for each
+  subscript. So a long or deep one is read, and the call full of open `((`
+  takes 0.2 s, down from about 4.
+- ⚠️ A look for the closing backtick at each character of the call made one of
+  42 KB take 13.5 s, over the hook's 10, and was in no release. It is looked
+  for once, and the timing test has that call.
+- The PR's review found 3 more forms that 0.4.1 refused and this change let by.
+  The `&` or `|` of a redirect (`2>&1`, `&>f`, `>|f`) starts no command. An
+  `a[0]` with no `=` is a command, not an assignment, so its `]` decides. And a
+  `(` glued to its keyword (`then(`, `coproc(`, `for((`) groups commands.
+- ⚠️ **The walk must never step back.** A closing backtick it had gone past, in
+  an `a=(` still open, sent it back there for ever, and a hook that hangs lets
+  the call through. `limit()` now looks only ahead.
+- ⚠️ A search with whole, well-spaced lines found none of these. One that cuts,
+  glues or puts in a piece of a known case did, and it found the hang.
+- Tests: the line-alone test's second shape put its quote after the command,
+  where the net still found it. Each case now runs with a quote over two
+  lines before it, in 4 ways, one of them the issue's (`x="a` / `b" docker
+  ...`), which found 7 cases the first two shapes had passed. Each shape is
+  also asked with the walk blinded, and must then find nothing: blinded, all
+  of them fail. The timing test fails at 8 s, under the hook's 10, which it
+  reads from `hooks/hooks.json`.
+- Each new clause was broken on its own, 119 of them. About 30 broke no test
+  at first: two did nothing and went, the others got a test.
+- Checked against bash with a stub `docker`, as for 0.4.1: in the
+  random calls of whole lines, bash ran `docker` in none that is allowed now
+  and that 0.4.0 or 0.4.1 refused. In 220,000 calls cut and glued at random it
+  did in a few that 0.4.1 refused: broken ones, a keyword cut in two by a
+  backslash-newline, a call that runs the text of a heredoc ending in `EOF)`,
+  and the forms below.
+- ⚠️ **"Every release allows it" is a claim to run, not to remember**: the
+  first text here said so of a shift in a subscript of over 1,000 characters
+  and of a `<<$[1 + 2]`. 0.4.0 refused both, and both are fixed.
+- Not fixed: a shell in double quotes, `"$(bash <<EOF`, on the page with the
+  rest of `"$(...)"`. 0.4.0 allowed it. 0.4.1 refused it only where its last
+  line is `EOF)"`, because it did not find that end; it does now. And a
+  `[[ (a)]]`, with no blank before its `]]`, is not seen to end: a comment with
+  a quote after it hides the lines that follow. 0.4.1 refused that.
+- `changes.d/29.md` is folded into CLAUDE.md's "The shell reader".
+- Plugin 0.7.3. The release is tagged after the merge.
