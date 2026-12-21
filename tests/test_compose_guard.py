@@ -564,7 +564,9 @@ MISREAD = {
     "a # right after a quoted string": "echo 'a'#b && PHRASE -d",
     "a later line in ( ( ), which is no arithmetic": "((ls) && ls x\nPHRASE -d)",
     "a shift after ( ) in $(( ))": "echo $(( (1)+(2) <<n ))\nPHRASE -d",
-    # bash refuses this one; zsh and sh run it, and only reading by line sees it.
+    # Only sh and zsh run these two: to bash the apostrophe opens a string.
+    "a line between two apostrophes in \"${ }\"": (
+        "echo \"${x:-it's}\"\nPHRASE -d\necho \"${y:-it's}\""),
     "a line after an apostrophe in \"${ }\"": "echo \"${x:-it's}\"\nPHRASE -d",
     # A $( ) or a backtick in double quotes reads commands, so a heredoc in
     # it is one, and the open quote in its body is text.
@@ -588,6 +590,12 @@ MISREAD = {
         "x=\"$(case \"$(true; true)\" in '') cat <<A\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
     "a case whose subject is a $( ) with a space": (
         "x=\"$(case $(echo a b) in *) cat <<A\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    # And by the third.
+    "a case that starts a branch of a case in \"$( )\"": (
+        "x=\"$(case c in a) case b in b) ls;; esac;; c) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    "the word esac as an argument in \"$( )\"": (
+        "x=\"$(case b in a) echo esac ;; b) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    "a string after $$ that ends in a backslash": "echo $$'a\\' ; PHRASE -d ; echo 'b'",
     # The guard cannot find the end of these: it then reads line by line.
     "an end word with an escape in $' '": "cat <<$'\\x41'\nhi\nA\nPHRASE -d",
     "an escaped end word, then a quote over lines": (
@@ -617,7 +625,6 @@ MISREAD = {
 
 # The ones whose end the guard cannot find: only reading by line denies them.
 READ_BY_LINE = {"an end word with a $( )", "a shift in a very long $(( ))", "a shift in a very long subscript",
-                "a line after an apostrophe in \"${ }\"",
                 "a line before a quote that never ends", "two joined lines after an end word it cannot read"}
 
 # ⚠️ 0.4.0 read a heredoc's body as commands when ANY command on its line ran
@@ -654,6 +661,7 @@ SHELL_READS = {
     "a shell in a for": "for i in 1; do bash; done <<'EOF'\nPHRASE -d\nEOF",
     "a shell in a case": "case a in a) bash; ls;; esac <<'EOF'\nPHRASE -d\nEOF",
     "a shell in an else on a later line": "if false; then ls\nelse bash; fi <<'EOF'\nPHRASE -d\nEOF",
+    "a shell whose name is quoted in part": "bas\"h\" <<'EOF'\nPHRASE -d\nEOF",
     "a shell given a $( )": "bash -s $(date; pwd) <<'EOF'\nPHRASE -d\nEOF",
     "a shell in a function in ( )": "f() (bash); f <<'EOF'\nPHRASE -d\nEOF",
     "a shell in a >( ) that stays open": "exec 3> >(bash); cat <<'EOF' >&3\nPHRASE -d\nEOF",
@@ -720,8 +728,10 @@ class TheTextMisreadIn040(unittest.TestCase):
     def test_a_call_full_of_open_parts_is_answered_in_time(self):
         """⚠️ A hook that times out lets the call through. Each `((` looked for
         its end to the call's end (48 s), and each heredoc in a `$( )` read all
-        of the line before it, once per heredoc on it (56 s)."""
-        for text in ("((" * 10_000, "echo " + "$(cat <<A\nx\nA\n) " * 400):
+        of the line before it, once per heredoc on it (56 s). A case's subject
+        had two ways to read each `$(a)`, so 40 of them had 2 ** 40."""
+        for text in ("((" * 10_000, "echo " + "$(cat <<A\nx\nA\n) " * 400,
+                     "echo " + "\"$(cat <<A\nx\nA\n)\" " * 4000, "case " + "$(a)" * 40 + " x"):
             with self.subTest(text=text[:20]):
                 done = run_guard({"tool_input": {"command": text + "\ndocker compose up -d"}},
                                  cwd=ROOT, project=None)
@@ -729,7 +739,8 @@ class TheTextMisreadIn040(unittest.TestCase):
 
     def test_a_heredoc_after_a_case_is_data(self):
         """The guard finds the end of these, so no line is judged alone."""
-        for line in ("case a in a) ls;; esac", "echo in case x in y", "x=$(case a in a) ls;; esac)"):
+        for line in ("case a in a) ls;; esac", "echo in case x in y", "x=$(case a in a) ls;; esac)",
+                     "case a in esac", "case a in a) esac", "echo \"${x:-it's}\""):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line + "\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied\n{line}")
 

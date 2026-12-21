@@ -89,9 +89,9 @@ And it denies four harmless forms:
   in its own pipeline or later on its line, where a file it wrote may be run.
   With a `( )`, a loop, an `if` or a `&` on that line, an earlier shell counts
   too.
-- a call with a quote or a heredoc that never ends, when one of its lines is
-  such a command by itself. The guard cannot tell there what is text, and bash
-  runs the lines before the broken one.
+- a call with a quote or a heredoc that never ends, or whose end the guard
+  cannot find, when one of its lines is such a command by itself. The guard
+  cannot tell there what is text, and bash runs the lines before a broken one.
 
 ## Install with the plugin
 

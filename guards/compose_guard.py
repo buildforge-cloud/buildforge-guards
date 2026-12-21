@@ -155,6 +155,8 @@ DOCKER_OPTIONS = {"-c", "--context", "--config", "-H", "--host", "-l", "--log-le
 # that take a value (`bash -euo pipefail -c '...'`). A `+o` reads as `-o`.
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SHELL_OPTIONS = {"-o", "-O", "--rcfile", "--init-file"}
+# And what else can read its input as commands (see reads_commands).
+STARTS_SHELL = SHELLS | {"su", "doas"}
 # The options whose string su runs in the user's shell. su reads them after
 # the user too (`su - deploy -c '...'`).
 SU_RUNS = {"-c", "--command", "--session-command"}
@@ -273,10 +275,13 @@ HEREDOC = re.compile(rf"<<-?[ \t]*((?:{END_PART})+)")
 SUBSCRIPT = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*)?\[(?=[^\n]{0,200}?\]\+?=)")
 # What counts on the way to the `)` that closes a `((`: not a quoted one.
 PARENTHESIS = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|[()]""", re.DOTALL)
-# A `case x in` and its `esac`: between them a `)` ends a pattern. Only where a
-# command starts: `echo in case it is in main` has none.
-CASE = re.compile(r"""case\s+(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\([^()]*\)|[^\s;'"\\])+\s+in(?=\s)""", re.DOTALL)
+# A `case x in` and its `esac`: between them a `)` ends a pattern. Both only
+# where a command starts (starts_command): `echo in case it is in main` has
+# none. ⚠️ One way only to read each character of the subject, or a call with
+# 40 `$(a)` in it is tried in 2 ** 40 ways, and the hook times out.
+CASE = re.compile(r"""case\s+(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|\$\([^()]*\)|\$(?!\()|[^\s;'"\\$])+\s+in(?=\s)""", re.DOTALL)
 COMMAND_STARTS = re.compile(r"(?:^|[\n;&|({`!]|\b(?:then|do|else|elif|if|while|until))\s*$")
+BRANCH_STARTS = re.compile(r"(?:\)|\bin)\s*$")  # in a case, after its `in` or a pattern
 ESAC = re.compile(r"esac(?=[\s;&|)<>`]|$)")
 # A backtick that is not escaped: it ends a comment inside backticks.
 BACKTICK = re.compile(r"(?<!\\)`")
@@ -353,9 +358,10 @@ def scan(command: str) -> tuple[str, list[str], bool]:
     after it went with its body, unread. `inside` holds what is open, inner
     last, each named by what closes it: `"`, a backtick, `)` for `(`, `$)`
     for `$(`, `<(` and `>(`, `esac` for `case`, whose `)` closes nothing, `}`
-    for `${`, `]` for `$[` and `a[`, and `))`, twice, for `((` and `$((`. A
-    `$(` in double quotes reads commands again: `"$(cat <<'MSG'` does open a
-    heredoc.
+    for `${`, `"}` for a `${` in double quotes, where `'` quotes nothing to sh
+    and shlex (bash differs), `]` for `$[` and `a[`, and `))`, twice, for `((`
+    and `$((`. A `$(` in double quotes reads commands again: `"$(cat <<'MSG'`
+    does open a heredoc.
 
     In the text it returns:
 
@@ -410,7 +416,7 @@ def scan(command: str) -> tuple[str, list[str], bool]:
                 out.append(MARK + piece)
                 before = ""
             continue
-        if char == "'" and where != '"':
+        if char == "'" and where not in ('"', '"}'):
             if before == "$" and (ansi := ANSI_STRING.match(command, at)):
                 at = ansi.end()
                 out.append(MARK + "'" + ansi[1].replace("\\'", "'\\''") + "'")
@@ -434,12 +440,18 @@ def scan(command: str) -> tuple[str, list[str], bool]:
                     bodies.append(body)
                     ended = ended and met
                 line = "".join(out[line_start[-1]:])
+                out[line_start[-1]:] = [line]  # joined once, however many heredocs it holds
                 fed = fed_to_shell(line, len(bodies), command[at:line_end(command, at)])
                 scripts.extend(body for body, read in zip(bodies, fed) if read)
                 ends[-1] = []
             out.append(" ; ")
             line_start[-1] = len(out)
             before = "\n"
+            continue
+        if command.startswith("$$", at):  # a number: the `'` after it is no `$'`
+            out.append("$$")
+            at += 2
+            before = ""
             continue
         if char == '"':
             if where == '"':
@@ -459,11 +471,10 @@ def scan(command: str) -> tuple[str, list[str], bool]:
         elif starts_word and (opened := SUBSCRIPT.match(command, at)):
             piece = opened[0]
             inside.append("]")
-        elif (starts_word and COMMAND_STARTS.search(command[max(0, at - 20):at])
-              and (opened := CASE.match(command, at))):
+        elif starts_word and starts_command(command, at, where) and (opened := CASE.match(command, at)):
             piece = "case"
             inside.append("esac")
-        elif where == "esac" and starts_word and ESAC.match(command, at):
+        elif where == "esac" and starts_word and ESAC.match(command, at) and starts_command(command, at, where):
             piece = "esac"
             inside.pop()
         elif command.startswith("$(", at):
@@ -471,7 +482,7 @@ def scan(command: str) -> tuple[str, list[str], bool]:
             substitute("$)")
         elif command.startswith("${", at):
             piece = "${"
-            inside.append("}")
+            inside.append('"}' if where in ('"', '"}') else "}")
         elif char == "`":
             if where == "`":
                 end_substitution()
@@ -487,7 +498,7 @@ def scan(command: str) -> tuple[str, list[str], bool]:
             inside.append(where if where == "))" else ")")
         elif char == ")" and where == "$)":
             end_substitution()
-        elif char in ")]}" and where in (char, char * 2):
+        elif char in ")]}" and where in (char, char * 2, '"' + char):
             inside.pop()
         elif reads and command.startswith("<<<", at):
             piece = "<<<"
@@ -501,6 +512,12 @@ def scan(command: str) -> tuple[str, list[str], bool]:
         at += len(piece.lstrip(MARK))
         before = piece[-1]
     return "".join(out), scripts, ended and not inside
+
+
+def starts_command(command: str, at: int, where: str) -> bool:
+    """True when the word at `at` is a command's first, by what stands before it."""
+    text = command[max(0, at - 20):at]
+    return bool(COMMAND_STARTS.search(text) or (where == "esac" and BRANCH_STARTS.search(text)))
 
 
 def line_end(command: str, at: int) -> int:
@@ -568,6 +585,12 @@ def fed_to_shell(line: str, count: int, following: str) -> list[bool]:
     A line that ends in a pipe goes on after the bodies, on the `following`
     line (`cat <<EOF |`, the body, then `bash`).
     """
+    # Before the words are split: a line can hold thousands of heredocs.
+    text = line + following
+    for quoting in (MARK, "'", '"', "\\"):  # `bas"h"` is a shell too
+        text = text.replace(quoting, "")
+    if not any(name in text for name in STARTS_SHELL):
+        return [False] * count
     try:
         tokens = tokenise(line)
         if tokens[-1:] in (["|"], ["|&"]):
