@@ -57,7 +57,8 @@ It allows:
   already exists and recreate nothing, so a stop, restore, start sequence
   can finish
 - text that only mentions the command: a commit message, a heredoc body
-  that no shell reads, a quoted string, a `grep` pattern
+  that no shell reads (`bash x.sh && git commit -F - <<EOF`: that shell has
+  ended), a quoted string, a comment, a `grep` pattern
 
 A denial tells the agent why, and gives it the scoped command that would work.
 
@@ -70,8 +71,8 @@ It does not catch everything. These are allowed today:
 - a command behind a program the list above does not name, such as
   `runuser`, `ionice` or `flock`
 - a command inside a string another program runs, such as `ssh host '...'`,
-  a script file, text piped into a shell (`echo '...' | bash`), or a
-  `$(...)` or backtick inside double quotes or in a heredoc body that no
+  a script file, text piped into a shell (`echo '...' | bash`), a command in
+  backticks, or a `$(...)` inside double quotes or in a heredoc body that no
   shell reads (bash runs it as it fills the body in)
 - a command on a line before a quote that is never closed: the guard cannot
   read the call, so it allows it, while bash runs the lines before the
@@ -87,8 +88,8 @@ And it denies three correct forms:
 - `docker compose --dry-run up`, which changes nothing.
 - a heredoc whose body names such a command, on a line that runs a shell
   which does not read it as commands, as in `bash script.sh <<EOF` or `cat
-  <<A >notes; bash <<B`: the guard reads the body of each heredoc on a line
-  that runs a shell.
+  <<A >notes; bash <<B`: the guard reads a heredoc's body when a shell runs
+  in its own pipeline or later on its line, where a file it wrote may be run.
 
 ## Install with the plugin
 

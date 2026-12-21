@@ -534,6 +534,116 @@ class TheSideDoorsClosedIn040(unittest.TestCase):
                 self.assertIsNone(verdict(command), f"{label}: was denied\n{command}")
 
 
+# ⚠️ **0.4.0 ALLOWED each of these, and 0.3.1 refused the first seven**: a
+# `<<`, `<>` or `>|` that is quoted, in a comment or in `$((...))` was read as
+# a heredoc or a redirect, and the live command after it went unread. PHRASE
+# is assembled as above; the lookalike is the same text with `ls` for it.
+MISREAD = {
+    "a shift in $(( )) on a heredoc's line": "cat <<A; echo $((1<<n))\nhi\nA\nPHRASE -d",
+    "a << in a comment on a heredoc's line": "cat <<A # like <<B\nhi\nA\nPHRASE -d",
+    "a quoted <>": "grep '<>' && PHRASE -d",
+    "a quoted >|": "echo '>|' ; PHRASE -d",
+    "a quoted << before a double-quoted word": "grep -n 'cout<<\"\\n\"' a.cpp\nPHRASE -d",
+    "a quoted << before a backslash": "printf 'a <<\\n'\nPHRASE -d",
+    "a double-quoted << before a single-quoted word": "grep -n \"<<'%s'\" a\nPHRASE -d",
+    # The same reading, found while fixing those.
+    "a quoted >| with a backslash in it": "echo '>\\|' ; PHRASE -d",
+    "an escaped >": "echo \\> ; PHRASE -d",
+    "a shift in (( ))": "((x = 1<<n))\nPHRASE -d",
+    "a shift in $(( )) inside double quotes": "echo \"$((1<<n))\"\nPHRASE -d",
+    "a << in ${ }": "echo ${x:-<<A}\nPHRASE -d",
+    "a # inside a word": "echo a#b && PHRASE -d",
+    "a $'...' with an escaped quote": "echo $'it\\'s' ; PHRASE -d",
+    "an end word quoted in part": "cat <<E'OF'\nhi\nEOF\nPHRASE -d",
+    "an end word that is a number": "cat <<1\ndon't\n1\nPHRASE -d",
+    "a heredoc's line continued by a backslash": "cat <<A \\\n | cat\nhi\nA\nPHRASE -d",
+    "a newline in quotes on a heredoc's line": "cat <<A - 'a\nb'\nhi\nA\nPHRASE -d",
+    "a program's name split by a backslash-newline": "PHR\\\nASE -d",
+    "a backslash that ends the call": "PHRASE -d \\",
+    "a double-quoted <>": "echo \"<>\" && PHRASE -d",
+    "a # right after a quoted string": "echo 'a'#b && PHRASE -d",
+    "a later line in ( ( ), which is no arithmetic": "((ls) && ls x\nPHRASE -d)",
+    "a shift after ( ) in $(( ))": "echo $(( (1)+(2) <<n ))\nPHRASE -d",
+    "a line after an apostrophe in \"${ }\"": "echo \"${x:-it's}\"\nPHRASE -d",
+    # A $( ) or a backtick in double quotes reads commands, so a heredoc in
+    # it is one, and the open quote in its body is text.
+    "after a heredoc in \"$( )\"": "echo \"$(cat <<A\na \"b\nA\n)\" && PHRASE -d",
+    "after a heredoc in a quoted backtick": "echo \"`cat <<A\na \"b\nA\n`\" && PHRASE -d",
+    "after a heredoc behind a ( ) in \"$( )\"": "echo \"$( (ls); cat <<A\na \"b\nA\n)\" && PHRASE -d",
+}
+
+# ⚠️ 0.4.0 read a heredoc's body as commands when ANY command on its line ran
+# a shell. One that ran, and ended, before the heredoc's own pipeline reads none.
+SHELL_BEFORE = {
+    "a commit after a script": "bash x.sh && git commit -F - <<'EOF'\nPHRASE -d\nEOF",
+    "a commit after a script and a ;": "bash x.sh; git commit -F - <<'EOF'\nPHRASE -d\nEOF",
+    "a commit after a script and a ||": "bash x.sh || git commit -F - <<'EOF'\nPHRASE -d\nEOF",
+    "a commit after a script given a $( )": (
+        "bash x.sh $(date; pwd) && git commit -F - <<'EOF'\nPHRASE -d\nEOF"),
+    "a commit after a shell's own heredoc": (
+        "bash <<A && git commit -F - <<B\necho hi\nA\nPHRASE -d\nB"),
+}
+
+# And the shells that do read it, or may.
+SHELL_READS = {
+    "the shell after another command": "ls && bash <<'EOF'\nPHRASE -d\nEOF",
+    "a pipe into a shell after another command": "ls && cat <<'EOF' | bash\nPHRASE -d\nEOF",
+    "the first of two heredocs": "bash <<A && git commit -F - <<B\nPHRASE -d\nA\nhi\nB",
+    "a heredoc in $( ) before the shell's": "bash <<A \"$(cat <<B)\"\nPHRASE -d\nA\nhi\nB",
+    "a script written, then run": "cat > x.sh <<'EOF' && bash x.sh\nPHRASE -d\nEOF",
+    "a shell in ( )": "(bash; ls) <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in { }": "{ bash; ls; } <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in an if": "if bash; then ls; fi <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in a function": "f() { bash; }; f <<'EOF'\nPHRASE -d\nEOF",
+    "a shell in the background, fed by its pipe": (
+        "coproc bash; cat <<'EOF' >&\"${COPROC[1]}\"\nPHRASE -d\nEOF"),
+}
+
+
+class TheTextMisreadIn040(unittest.TestCase):
+    """0.4.1: a quoted, commented or arithmetic `<<`, `<>` or `>|` is text."""
+
+    def ask(self, template: str, run: str = "docker " + "compose up") -> str | None:
+        # `PHR\<newline>ASE` is the phrase split inside its first word.
+        split = run[:3] + "\\\n" + run[3:] if len(run) > 3 else run
+        return verdict(template.replace("PHR\\\nASE", split).replace("PHRASE", run))
+
+    def test_the_live_command_after_each_is_denied(self):
+        for label, template in MISREAD.items():
+            with self.subTest(label=label):
+                self.assertIsNotNone(self.ask(template), f"{label}: was allowed\n{template}")
+
+    def test_the_same_text_with_no_compose_command_is_allowed(self):
+        for label, template in MISREAD.items():
+            with self.subTest(label=label):
+                self.assertIsNone(self.ask(template, run="ls"), f"{label}: was denied\n{template}")
+
+    def test_the_command_in_place_of_the_heredocs_text_is_still_data(self):
+        for label in ("a shift in $(( )) on a heredoc's line", "a << in a comment on a heredoc's line",
+                      "an end word quoted in part", "a heredoc's line continued by a backslash",
+                      "a newline in quotes on a heredoc's line"):
+            template = MISREAD[label].replace("PHRASE", "ls").replace("\nhi\n", "\nPHRASE -d\n")
+            with self.subTest(label=label):
+                self.assertIn("PHRASE", template)
+                self.assertIsNone(self.ask(template), f"{label}: was denied\n{template}")
+
+    def test_a_nul_in_the_call_is_answered(self):
+        """bash cannot be given one, but JSON can hold it: reading it must end."""
+        done = run_guard({"tool_input": {"command": "echo \0 '\0'; docker compose up -d"}},
+                         cwd=ROOT, project=None)
+        self.assertEqual((answer_of(done) or {}).get("permissionDecision"), "deny")
+
+    def test_a_heredoc_after_a_shell_that_has_ended_is_data(self):
+        for label, template in SHELL_BEFORE.items():
+            with self.subTest(label=label):
+                self.assertIsNone(self.ask(template), f"{label}: was denied\n{template}")
+
+    def test_a_heredoc_a_shell_may_read_is_still_read(self):
+        for label, template in SHELL_READS.items():
+            with self.subTest(label=label):
+                self.assertIsNotNone(self.ask(template), f"{label}: was allowed\n{template}")
+
+
 class TheRule(unittest.TestCase):
     """The rule with no config: what the guard refuses out of the box."""
 

@@ -54,6 +54,9 @@ here-string (`<<<`) fed to a shell, or to `su`, `sudo -i` or `doas -s`;
 and each command after `|&` or an operator glued to another (`)&&`), in a
 `<(...)` or `>(...)`, or behind a redirect that stands before it.
 
+What is quoted, in a comment or in `$((...))` is text, never an operator or a
+heredoc: see scan().
+
 ## What it will never do
 
 ⚠️ **It never denies on a parse failure -- it allows.** A guard that blocks
@@ -72,7 +75,7 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 # Where a project tunes this guard, relative to its root.
 CONFIG = Path(".claude") / "guards.json"
@@ -260,16 +263,17 @@ def deny(reason: str) -> None:
     sys.exit(0)
 
 
-# `<<EOF`, `<<-'EOF'`; never the `<<<` of a here-string, which has no body.
-# Its end word, quoted (`<<'EOF-1'`, `<<""`) or not (`<<EOF-1`, `<<\EOF`): a
-# word cut short at its `-` never meets its end line, so the body ran on to
-# the end of the call, and the commands after it were dropped with it.
-HEREDOC = re.compile(r"""(?<!<)<<-?\s*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z_][^\s'"<>|&;()]*))""")
-# A line that ends in a pipe (`|` or `|&`, never `||`) goes on after the
-# heredoc's body, and feeds its output to the next line's command.
-GOES_ON = re.compile(r"(?<!\|)\|&?\s*$")
-# A backslash and the character it escapes (a newline too), or a bare newline.
-BACKSLASH_OR_NEWLINE = re.compile(r"\\(.)|\n", re.DOTALL)
+# A heredoc and its end word, quoted in any part (`<<EOF`, `<<-'EOF-1'`,
+# `<<\EOF`, `<<E'OF'`, `<<""`). scan() looks for one only where bash does.
+HEREDOC = re.compile(r"""<<-?[ \t]*((?:\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*"|[^\s'"\\<>|&;()])+)""")
+# `$'...'`, where a backslash escapes a quote, as in no other single quotes.
+ANSI_STRING = re.compile(r"'((?:\\.|[^'\\])*)'", re.DOTALL)
+# After one of these a word starts, and so a comment can.
+WORD_START = " \t\n;&|()<>"
+# ⚠️ **scan() puts this before each quoted string and escaped character**, so
+# a quoted `<>`, `>|` or `;` is never equal to the operator: shlex takes the
+# quotes away and tells nobody. No command can hold a NUL of its own.
+MARK = "\0"
 
 # Each starts a new command. ⚠️ `if`, `elif`, `while`, `until` and `!` too:
 # the command they test runs as surely as one after `then`. And `|&`, which
@@ -283,6 +287,10 @@ SEPARATORS = {"&&", "||", ";", ";;", "|", "|&", "(", ")", "<(", ">(", "{", "}", 
 # the file it names after it (`>| log docker compose up -d`).
 REDIRECTS = {"<", ">", ">>", ">|", "<>", "<<", "<<<", "<&", ">&", "&>", "&>>"}
 FD_NUMBER = re.compile(r"[0-9]+")
+# Between two of these a pipeline starts and ends, unless a word that opens a
+# compound command is on the line: a heredoc after its end feeds all of it.
+LIST_OPERATORS = {"&&", "||", ";", "&"}
+COMPOUND = {"{", "if", "while", "until", "for", "case", "select", "coproc"}
 # ⚠️ **shlex reads a RUN of operator characters as one token**: `)<(`, `)&&`,
 # `|&(`, none of them a separator, so the command after one was never at a
 # command position. Each run is split into bash's operators, longest first.
@@ -293,7 +301,7 @@ OPERATOR = re.compile("|".join(
 
 
 def tokenise(text: str) -> list[str]:
-    """Shell tokens, with the OPERATORS separated out.
+    """Shell tokens of a scanned text, with the OPERATORS separated out.
 
     ⚠️ **`shlex.split` is not enough on its own**, and the gap is silent:
     `echo hi; docker compose up -d` comes back as `['echo', 'hi;', 'docker',
@@ -301,9 +309,12 @@ def tokenise(text: str) -> list[str]:
     position and the call is allowed. `punctuation_chars=True` is what makes
     `;`, `&&` and `|` their own tokens, and it is the whole reason this is a
     function rather than one call.
+
+    A token that was quoted, even in part, still holds its MARK.
     """
-    lexer = shlex.shlex(end_lines(text), posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""  # scan() cut them; shlex takes the `#` of `a#b` for one
     tokens: list[str] = []
     for token in lexer:
         # Not an empty word (`-p ''`): it is a word, and no run of operators.
@@ -314,77 +325,174 @@ def tokenise(text: str) -> list[str]:
     return tokens
 
 
-def end_lines(text: str) -> str:
-    """Put a `;` after each newline, and join each backslash-newline.
+def scan(command: str) -> tuple[str, list[str]]:
+    """(The command as tokenise should read it, each heredoc body a shell reads.)
 
-    ⚠️ **shlex reads a newline as plain whitespace**, so `echo hi`, newline,
-    `docker compose up -d` came back as ONE command, and the second line was
-    never at a command position. A `;` that lands inside quotes stays inside
-    that one token, as data, so quotes need no tracking here. The `;` goes
-    AFTER the newline, where shlex's comment reading (which eats the newline)
-    cannot swallow it. Backslash pairs are taken left to right, so `\\\\` at a
-    line's end is an escaped backslash and the newline still ends the command.
+    ⚠️ **One walk that knows where it is, because a `<<` is a heredoc only
+    where bash reads commands**: not in quotes, a comment, `$((1<<n))` or
+    `${...}`. Up to 0.4.0 a pattern looked for it in the raw line, so
+    `printf 'a <<\\n'` opened a heredoc that never ended, and the commands
+    after it went with its body, unread. `inside` holds what is open, inner
+    last, each named by what closes it: `"`, a backtick, `)` for `(` and
+    `$(`, `}` for `${`, `"}` for a `${` in double quotes, where `'` quotes
+    nothing, and `))`, twice, for `((` and `$((`. A `$(` in double quotes
+    reads commands again: `"$(cat <<'MSG'` does open a heredoc.
 
-    ⚠️ **A space after the `;`, always.** With `punctuation_chars=True` shlex
-    reads a run of operator characters as ONE token, so a line that starts
-    with `(`, `|` or a redirect turned `;` and it into `;(`, which is no
-    separator, and that line's command was never at a command position.
+    In the text it returns:
+
+    - A quoted string and an escaped character has its MARK.
+    - A comment is cut, and so is a backslash-newline, which joins two lines.
+    - A newline between commands is a `;`: shlex reads it as plain whitespace,
+      so the next line's command was never at a command position.
+    - A heredoc's BODY is cut: it is DATA -- a commit message, a config file,
+      a script being written. Leaving it in makes any sentence that starts
+      with a command word look like a command. ⚠️ **Unless a shell reads it**
+      (see fed_to_shell). Not in place then, either: an open quote in one
+      (`echo don't`) would leave the whole call unread, and so allowed.
+
+    A quote or heredoc that never ends takes the rest, as in bash.
     """
-    return BACKSLASH_OR_NEWLINE.sub(
-        lambda match: "\n; " if match.group(0) == "\n" else " " if match.group(1) == "\n" else match.group(0),
-        text,
-    )
+    command = command.replace(MARK, "")  # JSON can hold one, a command cannot
+    out: list[str] = []
+    scripts: list[str] = []
+    inside: list[str] = []
+    ends: list[str] = []
+    line_start = at = 0
+    before = "\n"  # the character before this one; "" when it was quoted
+    while at < len(command):
+        char = command[at]
+        where = inside[-1] if inside else ""
+        in_string = where in ('"', '"}')
+        reads = where in ("", ")", "`")
+        piece = char
+        if char == "\\":
+            piece = command[at:at + 2]
+            at += 2
+            if piece not in ("\\\n", "\\"):  # nor one that ends the call: it escapes nothing
+                out.append(MARK + piece)
+                before = ""
+            continue
+        if char == "'" and not in_string:
+            if before == "$" and (ansi := ANSI_STRING.match(command, at)):
+                at = ansi.end()
+                out.append(MARK + "'" + ansi[1].replace("\\'", "'\\''") + "'")
+            else:
+                stop = command.find("'", at + 1) + 1 or len(command)
+                out.append(MARK + command[at:stop])
+                at = stop
+            before = ""
+            continue
+        if char == "#" and reads and before in WORD_START and before:
+            at = line_end(command, at)
+            continue
+        if char == "\n" and (reads or where == "))"):
+            at += 1
+            if ends:
+                bodies = []
+                for end in ends:
+                    body, at = heredoc_body(command, at, end)
+                    bodies.append(body)
+                fed = fed_to_shell("".join(out[line_start:]), len(ends), command[at:line_end(command, at)])
+                scripts.extend(body for body, read in zip(bodies, fed) if read)
+                ends = []
+            out.append(" ; ")
+            line_start = len(out)
+            before = "\n"
+            continue
+        if char == '"':
+            if where == '"':
+                inside.pop()
+            else:
+                inside.append('"')
+                piece = MARK + char
+        elif command.startswith("$((", at) or (reads and command.startswith("((", at)):
+            piece = command[at:at + (3 if char == "$" else 2)]
+            inside += ["))", "))"]
+        elif command.startswith("$(", at):
+            piece = "$("
+            inside.append(")")
+        elif command.startswith("${", at):
+            piece = "${"
+            inside.append('"}' if in_string else "}")
+        elif char == "`":
+            if where == "`":
+                inside.pop()
+            else:
+                inside.append("`")
+        elif char == "(" and (reads or where == "))"):
+            inside.append(where if where == "))" else ")")
+        elif (char == ")" and where in (")", "))")) or (char == "}" and where in ("}", '"}')):
+            inside.pop()
+        elif reads and command.startswith("<<<", at):
+            piece = "<<<"
+        elif reads and (heredoc := HEREDOC.match(command, at)):
+            ends.append("".join(shlex.split(heredoc[1])))
+            out.append("<<" + MARK + " ")  # its end word is no word of the command
+            at = heredoc.end()
+            before = ""
+            continue
+        out.append(piece)
+        at += len(piece.lstrip(MARK))
+        before = piece[-1]
+    return "".join(out), scripts
 
 
-def strip_heredocs(command: str, scripts: list[str] | None = None) -> str:
-    """Remove every heredoc BODY, keeping the line that opens it.
+def line_end(command: str, at: int) -> int:
+    """Where the line that holds `at` ends: its newline, or the command's end."""
+    stop = command.find("\n", at)
+    return len(command) if stop < 0 else stop
 
-    A heredoc body is DATA -- a commit message, a config file, a script being
-    written -- and the shell never executes it. Leaving it in makes any
-    sentence that starts with a command word look like a command.
 
-    ⚠️ **Unless the line runs a shell** (`bash <<EOF`, `sudo -i <<EOF`,
-    `cat <<EOF | bash`, see reads_commands), or goes on after the bodies into
-    one (`cat <<EOF |`, the body, then `bash`): a shell reads its input as
-    commands, so `scripts`, when given, gets each body of that line, to be
-    read as a command line of its own. Not in place: an open quote in one
-    (`echo don't`) would leave the whole call unread, and so allowed.
+def heredoc_body(command: str, at: int, end: str) -> tuple[str, int]:
+    """The heredoc body that starts at `at`, and the place after its end line.
+    One that never ends takes the rest of the command, as in bash."""
+    start = at
+    while at < len(command):
+        stop = line_end(command, at)
+        if command[at:stop].strip() == end:
+            return command[start:at], stop + 1
+        at = stop + 1
+    return command[start:], len(command)
 
-    Each heredoc of a line has a body, in order (`cat <<A <<B`). Kept simple
-    on purpose: the opening line stays, because it holds the real command.
-    An unterminated heredoc drops the rest, which errs toward allowing --
-    which is the direction this file always errs.
+
+def fed_to_shell(line: str, count: int, following: str) -> list[bool]:
+    """For each of the scanned line's `count` heredocs, in order: may a shell
+    read its body as commands (`bash <<EOF`, `sudo -i <<EOF`, `cat <<EOF |
+    bash`, see reads_commands)? A line that cannot be read (an open quote:
+    `"$(cat <<'MSG'`) feeds none.
+
+    ⚠️ **A shell that ran before the heredoc's own pipeline has ended, and
+    reads none of it**: `bash x.sh && git commit -F - <<EOF`. One after it
+    may, from a file: `cat <<EOF >x.sh && bash x.sh`. Inside `( )`, or on a
+    line with a COMPOUND word, nothing is known to have ended.
+
+    A line that ends in a pipe goes on after the bodies, on the `following`
+    line (`cat <<EOF |`, the body, then `bash`).
     """
-    lines = command.split("\n")
-    kept: list[str] = []
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        kept.append(line)
-        index += 1
-        bodies = []
-        for match in HEREDOC.finditer(line):
-            terminator = next(word for word in match.groups() if word is not None)
-            start = index
-            while index < len(lines) and lines[index].strip() != terminator:
-                index += 1
-            bodies.append("\n".join(lines[start:index]))
-            index += 1  # the terminator itself
-        if bodies and scripts is not None:
-            goes_on = lines[index:index + 1] if GOES_ON.search(line) else []
-            if runs_a_shell(" ".join([line, *goes_on])):
-                scripts.extend(bodies)
-    return "\n".join(kept)
-
-
-def runs_a_shell(line: str) -> bool:
-    """True when a command on the line reads its input as commands (see
-    reads_commands). A line that cannot be read (an open quote: `"$(cat
-    <<'MSG'`) runs none."""
     try:
         tokens = tokenise(line)
+        if tokens[-1:] in (["|"], ["|&"]):
+            tokens += tokenise(scan(following)[0])
     except ValueError:
-        return False
+        return [False] * count
+    compound = any(token in COMPOUND for token in tokens)
+    fed: list[bool] = []
+    depth = start = 0
+    for index, token in enumerate(tokens):
+        if token in ("(", "<(", ">("):
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif token in LIST_OPERATORS and not depth and not compound:
+            start = index + 1
+        elif token == "<<":
+            fed.append(runs_a_shell(tokens[start:]))
+    # One in a "$(...)" is no token of its own: which is which is not known.
+    return fed if len(fed) == count else [runs_a_shell(tokens)] * count
+
+
+def runs_a_shell(tokens: list[str]) -> bool:
+    """True when one of the commands reads its input as commands."""
     return any(reads_commands(words) for words in simple_commands(tokens))
 
 
@@ -425,8 +533,7 @@ def verdict(command: str, config: dict[str, tuple[str, ...]] | None = None, cwd:
     """
     if depth > NESTING:
         return None
-    scripts: list[str] = []
-    text = strip_heredocs(command, scripts)
+    text, scripts = scan(command)
     for script in scripts:
         reason = verdict(script, config, cwd, depth + 1)
         if reason:
@@ -462,6 +569,9 @@ def simple_commands(tokens: list[str], here: list[list[str]] | None = None) -> l
     ⚠️ **And the number before a redirect**: shlex reads `2>/dev/null` as
     `2`, `>`, `/dev/null`, so a command that started with one began with the
     word `2`, and the docker after it was never at a command position.
+
+    A quoted token equals no operator and no keyword, for its MARK, which
+    goes here: the words are what the program gets.
     """
     commands: list[list[str]] = [[]]
     strings: list[list[str]] = [[]]
@@ -481,7 +591,7 @@ def simple_commands(tokens: list[str], here: list[list[str]] | None = None) -> l
             commands.append([])
             strings.append([])
         else:
-            commands[-1].append(token)
+            commands[-1].append(token.replace(MARK, ""))
     kept = [index for index, words in enumerate(commands) if words]
     if here is not None:
         here.extend(strings[index] for index in kept)
@@ -517,9 +627,9 @@ def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
             return judge(command, config, cwd, depth + 1)
         return verdict(" ".join(command), config, cwd, depth + 1)
     if name == "find" or words[0].startswith("-"):
-        # ⚠️ shlex reads find's `\;`, `!`, `\(` and `\)` as the shell's, so
-        # the rest of a find arrives as a command of its own, which starts
-        # with a predicate (`-name x -exec ...`): no program starts with `-`.
+        # ⚠️ A bare `!` is read as the shell's, so the rest of a find arrives
+        # as a command of its own, which starts with a predicate (`-name x
+        # -exec ...`): no program starts with `-`.
         return judge_find(words, config, cwd, depth)
     if name == "docker-compose":
         return judge_compose(words[1:], config, cwd)
@@ -672,13 +782,14 @@ def watch_command(words: list[str]) -> tuple[bool, list[str]]:
 
 def judge_find(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
                depth: int) -> str | None:
-    """Each command find runs: from an `-exec` (FIND_RUNS) to its `{} +`, or
-    to the command's end, where shlex took its `;`. Each word is read once."""
+    """Each command find runs: from an `-exec` (FIND_RUNS) to its `\\;`, its
+    `{} +`, or the command's end. Each word is read once."""
     index = 0
     while index < len(words):
         if words[index] in FIND_RUNS:
             end = index + 1
-            while end < len(words) and not (words[end] == "+" and words[end - 1] == "{}"):
+            while end < len(words) and words[end] != ";" and not (
+                    words[end] == "+" and words[end - 1] == "{}"):
                 end += 1
             reason = judge(words[index + 1:end], config, cwd, depth + 1)
             if reason:
