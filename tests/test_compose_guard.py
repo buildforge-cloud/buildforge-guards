@@ -806,6 +806,9 @@ MISREAD = {
        for word in ("time", "time -p", "select i do", "coproc", "function f")},
     "a case after a [[ that ends at a ; in sh": "x=\"$([[ a; case b in b) echo \";; esac)\"; PHRASE -d; echo \")\";; esac)\"",
     "a (( that is a ( in a (, in bash alone": "((echo $'it\\'s' ; cat <<A) )\ndon't\nA\nPHRASE -d",
+    "a } in a comment of a <( ) in a ${ }, where sh ends it": "echo ${x:-<(ls # }'\n)}\n'\nPHRASE -d",
+    "a } in a comment of a >( ) in a ${ }, where sh ends it": "echo ${x:->(ls # }'\n)}\n'\nPHRASE -d",
+    "a case after a heredoc's end word, a plain word": "x=\"$(<<A case a in a)\"; PHRASE -d",
     "a (( )) after a ( )": "(ls); ((1<<2))\nPHRASE -d",
     "a (( )) that sh reads as two ( )": "((cat <<'A'\ndon't\nA\n))\nPHRASE -d",
     "a ' in a $(( )), which sh reads as text": "echo $((1 # don't\n)) | ls\nPHRASE -d",
@@ -1045,7 +1048,9 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "echo " + "a" * 60_000, "cat " + "<<A " * 30_000,
                      "(" * 5_000 + "ls" + " )" * 5_000, "echo " + "$((" * 2_000 + "ls" + ") )" * 2_000,
                      # The walk stepped back here to a backtick it had passed, for ever.
-                     "echo `cat <a=(<A\nx` # b"):
+                     "echo `cat <a=(<A\nx` # b",
+                     # `$$` could be read as one variable or as two.
+                     "$" * 40 + "/a", "$(a)" * 40 + "/a"):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 done = run_guard({"tool_input": {"command": text + "\ndocker compose up -d"}},
@@ -1155,6 +1160,21 @@ class TheTextMisreadIn040(unittest.TestCase):
                 self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
         for line in ("bash -c \"$(true) docker compose ps\"", "$SUDO docker compose ps", "$SUDO", "echo \"$(true) PHRASE\"",
                      "$SUDO echo PHRASE", "git commit -m \"`date` PHRASE\""):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_a_docker_named_by_a_path_in_a_variable_is_docker(self):
+        """⚠️ `$SUDO` may be a wrapper or no word. `$HOME/bin/docker` is a program with a name."""
+        for line in ("$HOME/bin/PHRASE -d", "\"$HOME/bin/docker\" compose up -d", "cd /srv/app && $HOME/bin/PHRASE -d --build",
+                     "sudo $HOME/bin/PHRASE -d", "exec $HOME/bin/PHRASE -d", "nohup $HOME/bin/PHRASE -d", "ls | xargs $HOME/bin/PHRASE -d",
+                     "watch $HOME/bin/PHRASE -d", "find . -exec $HOME/bin/PHRASE -d \\;", "bash -c \"$HOME/bin/PHRASE -d\"",
+                     "bash -c '$HOME/bin/PHRASE -d'", "$HOME/.docker/cli-plugins/docker-compose up -d", "$HOME/bin/docker run nginx",
+                     "${HOME}/bin/PHRASE -d", "\"$(brew --prefix)/bin/docker\" compose up -d", "$SUDO $HOME/bin/PHRASE -d",
+                     "$HOME/bin/sudo -u root PHRASE -d"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("$HOME/bin/docker compose ps", "\"$HOME/bin/docker\" logs web", "$HOME/bin/explain PHRASE -d", "ls $HOME/bin/docker",
+                     "echo $HOME/bin/PHRASE", "$HOME/bin/docker compose -p x-localtest -f docker-compose.local.yml up -d"):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line), f"was denied\n{line}")
 

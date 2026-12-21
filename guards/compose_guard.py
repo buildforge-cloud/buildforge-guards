@@ -323,6 +323,9 @@ MARK = "\0"
 # the word that reaches the program holds neither (see filled_in).
 FILLED = "\1"
 FILLED_SIGN = re.compile(FILLED + r"(?:\}|\$\{(?:(?:\w+|[@*?!$-])(?:\[[^\]\1]*\])?:?[-=+])?)")
+# A word with nothing of its own: `$x`, `$1$2`, or the `$` scan() leaves for a `$(...)`.
+# ⚠️ `$$` is two of those here. With a second way to read it, 40 of them took over 10 s.
+FILLED_WORD = re.compile(r"(?:\$(?:\w+|[@*#?!-])?)+")
 # What a backslash and a letter stand for in `$'...'`.
 ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
            "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -333,7 +336,7 @@ def other_readings(command: str) -> list[dict[str, bool]]:
     """scan()'s options for each other reading this call may have."""
     command = command.replace("\\\n", "")
     readings = []
-    if any(sign in command for sign in ("<<", "[", "$'", "((", "case", "}>", "}<")):
+    if any(sign in command for sign in ("<<", "[", "$'", "((", "case", "}>", "}<", "<(", ">(")):
         readings.append({"sh": True})
     if "!(" in command or "=(" in command or ("${" in command and "'" in command):
         readings.append({"bash": True})
@@ -572,6 +575,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
             # nothing in it, so what it left in the lists goes.
             name, tabs = here.naming
             name.undo(here)
+            here.state = PAST_REDIRECT.get(here.state, here.state)  # `<<A case` opens no `case`
             end, quoted = end_word(command[name.at:at])
             here.heredocs.append((end, tabs, not quoted, None, False))
         where = inside[-1] if inside else ""
@@ -1178,12 +1182,12 @@ def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
 def unwrap(words: list[str]) -> list[str]:
     """The command itself: past each `VAR=x`, and each wrapper (`sudo -E`,
     `timeout 60`, `nice -n 5`) with its options, however they are stacked.
-    ⚠️ And past each word the shell fills in (`$SUDO`, `$(which sudo)`): it may
-    be a wrapper, or no word at all."""
+    ⚠️ And past each word that is all the shell's to fill in (`$SUDO`, `$(which
+    sudo)`): it may be a wrapper, or no word. `$HOME/bin/docker` is a docker."""
     while words:
         past = 0
         while past < len(words) and (
-                words[past].startswith("$") or ("=" in words[past] and not words[past].startswith("-"))):
+                FILLED_WORD.fullmatch(words[past]) or ("=" in words[past] and not words[past].startswith("-"))):
             past += 1
         if past:
             words = words[past:]
