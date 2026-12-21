@@ -44,6 +44,11 @@ The guard is a `PreToolUse` hook on the `Bash` tool. It denies:
   <<EOF`, `su - deploy <<EOF`, `sudo -i <<EOF`, `doas -s <<EOF`, or piped
   into one, as in `cat <<EOF | bash`, the `bash` on the line after the
   heredoc too; and in a here-string fed to one: `bash <<< '...'`
+- the same command in backticks or in a `$(...)`, in double quotes and as a
+  variable's value too, and one with such a part among its own words:
+  `docker compose $(cat opts) up`
+- a call that bash and sh read in two ways, when one of the two would run
+  such a command: which shell reads the call is not known
 
 It allows:
 
@@ -66,18 +71,22 @@ A denial tells the agent why, and gives it the scoped command that would work.
 It does not catch everything. These are allowed today:
 
 - `-p` and `-f` naming your real compose file (`-p x -f docker-compose.yml`),
-  unless `.claude/guards.json` lists that file (see below)
+  unless `.claude/guards.json` lists that file (see below), and with a
+  variable that turns out empty: `docker compose -p "$NAME" -f "$FILE" up -d`
 - `docker stop`, `docker kill`, `docker restart` and `docker rm -f` on a
   container by name: outside compose, only `run` and `create` are guarded
 - a command behind a program the list above does not name, such as
   `runuser`, `ionice` or `flock`
 - a command inside a string another program runs, such as `ssh host '...'`,
-  a script file, text piped into a shell (`echo '...' | bash`), a command in
-  backticks, or a `$(...)` inside double quotes or in a heredoc body that no
-  shell reads (bash runs it as it fills the body in)
+  a script file, text piped into a shell (`echo '...' | bash`), or a `$(...)`
+  or backticks in a heredoc body that no shell reads (bash runs them as it
+  fills the body in)
+- a command after a heredoc whose end word is a `$(...)` that bash writes out
+  another way, as `<<$( x)`, which `$(x)` ends, when the command's line cannot
+  be read alone: the guard does not find the end of the body
 - commands you run yourself: it sees only the agent's Bash calls
 
-And it denies five harmless forms:
+And it denies six harmless forms:
 
 - `-p` and `-f` after the subcommand, as in `docker compose up -d -p x -f
   local.yml`. Compose accepts that, but after the subcommand `-p` and `-f` can
@@ -92,6 +101,9 @@ And it denies five harmless forms:
   too.
 - such a command as plain words after an unquoted `$(...)` or `$((...))`, as in
   `echo $(date) docker compose up -d`: put the words in quotes.
+- a heredoc in a `$(...)` that closes on the same line, `echo $(cat <<EOF)`,
+  with such a command in the lines after it: bash takes them for its body, sh
+  runs them.
 - a call with a quote or a heredoc that never ends, or whose end the guard
   cannot find, when one of its lines is such a command by itself. The guard
   cannot tell there what is text, and bash runs the lines before a broken one.

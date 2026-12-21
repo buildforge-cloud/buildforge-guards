@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -645,7 +646,7 @@ MISREAD = {
     "after a heredoc behind a ( ) in \"$( )\"": "echo \"$( (ls); cat <<A\na \"b\nA\n)\" && PHRASE -d",
     # 0.4.1 allowed each of these, and 0.4.0 refused it, but for those marked.
     # LOST is a call the guard loses its place in, so each line is judged alone:
-    # one with an end word of `$( )` in each other, deeper than it reads.
+    # bash prints its end word anew, with no blank after the `(`.
     "an escaped backslash after an end word with a $( )": "cat <<$(x)\nhi\n$(x)\necho C:\\\\\nPHRASE -d",
     # Each `[a]` was looked at to the line's end, which left no look for the shifts.
     "shifts after many `[` in an array literal": "a=(" + "[a] " * 1000 + ")\necho $((1<<2))\nb[1<<2]=5\nPHRASE -d",
@@ -742,10 +743,121 @@ MISREAD = {
     "an EOF) after a blank, which ends none": "x=\"$(cat <<'EOF'\n EOF)\"\nEOF\n)\" ; PHRASE -d",
     "an EOF) after a tab, which ends none without <<-": (
         "x=\"$(cat <<'EOF'\n\tEOF)\"\nEOF\n)\" ; PHRASE -d"),
+    # 0.4.2 allowed each of these, and 0.4.1 refused it. The first four are forms
+    # its reviews found; two more are in test_the_forms_042_let_by.
+    "a ( after a | in a @( )": "shopt -s extglob\necho [ 'a]='\necho @(a|b(c # don't\n)) x'))\nPHRASE -d\necho '",
+    "a keyword cut by a backslash-newline": "if true; the\\\nn(ls # don't\n); fi\nPHRASE -d",
+    "a ]] glued to the ) before it": "[[ (a)]]\n(ls # don't\n)\nPHRASE -d",
+    "a comment glued to a ) in a [[ ]]": "[[ (a)# don't\n]]\nPHRASE -d",
+    "a [[ glued to the ( after it": "[[(a) # don't\n]]\nPHRASE -d",
+    "a $[ that never ends in a (( ))": "((ls $[c kill)) # don't\nPHRASE -d",
+    "a ${ that never ends in a $(( ))": "echo $((1 + ${c )) # don't\nPHRASE -d",
+    "a <( ) in a ${ }": "echo ${x:-<(ls # don't\n)}\nPHRASE -d",
+    "a quote in a \"$( )\" in a $(( ))": "echo $((1 + \"$(echo \"(\" >f; echo 1)\" + (1<<2)))\nPHRASE -d",
+    "a quote in a \"$( )\" in a (( ))": "((1 + \"$(echo \"(\" >f; echo 1)\" + (1<<2)))\nPHRASE -d",
+    "an escape in a $' ' end word": "cat <<$'A\\q\\x41\\101\\u0041\\e'\ndon't\nA\\qAAA\x1b\nPHRASE -d",
+    # bash takes the lines after it for its body: sh runs them.
+    "a heredoc in a $( ) that ends on its line": "echo $(cat <<A)\nPHRASE -d\nA",
+    "a heredoc in a \"$( )\" that ends on its line": "bash <<A \"$(cat <<B)\"\nls\nA\nPHRASE -d",
+    "a quote in the body of a heredoc in a $( ) that ends on its line": "echo $(cat <<A)\ndon't\nA\nPHRASE -d",
+    "a quote in the body of a heredoc in a \"$( )\" that ends on its line": "echo \"$(cat <<A)\"\ndon't\nA\nPHRASE -d",
+    # `$'it\\'s'` never ends for sh, so there only bash's own reading finds these.
+    "an a[ after an assignment and a redirect, in bash alone": "b=1 >f a[ ; echo $'it\\'s' ; PHRASE -d ; ]=1",
+    "an a[ as an argument, in bash alone": "echo a[ ; echo $'it\\'s' ; PHRASE -d ; ]=1",
+    "an a[ after an a[0] with no value, in bash alone": "a[0]x c[ ; echo $'it\\'s' ; PHRASE -d ; ]=1",
+    "an a[ after a <( ), in bash alone": "b=1 <(ls) a[ ; echo $'it\\'s' ; PHRASE -d ; ]=1",
+    "an a[ after two assignments and a redirect, in bash alone": "b=1 >f c=2 a[ ; echo $'it\\'s' ; PHRASE -d ; ]=1",
+    "a [ as an argument, in bash alone": "echo [ ; echo $'it\\'s' ; PHRASE -d ; ]",
+    "a # in an array literal": "a=(1 # don't\n)\nPHRASE -d",
+    "a shift in an array literal on the command's line": "a=([1<<2]=5) PHRASE -d",
+    "a # in a ( ) in a [[ ]]": "[[ (a && # don't\nb) ]]\nPHRASE -d",
+    "a # in the pattern of a [[ ]]": "[[ a == @(x|#b) ]] || PHRASE -d",
+    "a # in the =~ of a [[ ]]": "[[ a =~ (x|#b) ]] || PHRASE -d",
+    "a ( ) before a shift in a (( ))": "((1+(2)<<1))\nPHRASE -d",
+    "a ' ' in a $(( ))": "echo $((1 + ')')) | ls\nPHRASE -d",
+    "a # right after a (( ))": "((1))# don't\nPHRASE -d",
+    "an end word of a $( ) and a quote": "cat <<$(x)'B'\ndon't\n$(x)B\nPHRASE -d",
+    "an end word of backticks with a quote": "cat <<`x 'y'`\ndon't\n`x 'y'`\nPHRASE -d",
+    "an end word of a $A and a quote": "cat <<$A'B'\ndon't\n$AB\nPHRASE -d",
+    "a $[ ], which sh has not": "echo $[ ; PHRASE -d ; ]",
+    "a [ ] in a $[ ]": "echo $[a[1]<<2]\nPHRASE -d",
+    "a backslash before the ' that ends a string": "echo 'C:\\'\nPHRASE -d\necho 'b'",
+    "a backslash before the ' that ends a $' ' in sh": "echo $'C:\\'\nPHRASE -d\necho 'b'",
+    "a \" in ' ' in a \"${ }\"": "echo \"${x:-'\"'}\"\nPHRASE -d",
+    "a <( in quotes": "echo \"a <(\"\nPHRASE -d",
+    "a (( in quotes": "echo \"((\"\nPHRASE -d",
+    "a !( ) that extglob makes a pattern": "shopt -s extglob\n!(cat <<A)\nPHRASE -d\nA",
+    "a b=` ` with more of its word after it": "b=`ls`y PHRASE -d",
+    # bash reads the body owed to a `$(cat <<A)` at the next newline, wherever that is.
+    "a body owed to a $( ), in an a[ ]": "a[$(cat <<A)\n1\"\nA\n]=1\nPHRASE -d",
+    "a body owed to a $( ), in a ${ }": "echo ${x:-$(cat <<A)\n1\"\nA\n}\nPHRASE -d",
+    "a body owed to a $( ), in a \"${ }\"": "echo \"${x:-$(cat <<A)\n1\"\nA\n}\"\nPHRASE -d",
+    "a body owed to a $( ), in a $(( ))": "echo $((1+$(cat <<A)\n1\"\nA\n))\nPHRASE -d",
+    "a body owed to a $( ), in a (( ))": "((1+$(cat <<A)\n1\"\nA\n))\nPHRASE -d",
+    "a body owed to a $( ), in a $[ ]": "echo $[1+$(cat <<A)\n1\"\nA\n]\nPHRASE -d",
+    "a body owed to a $( ), in quotes": "echo \"$(cat <<A)\n1\"\nA\n\"\nPHRASE -d",
+    "a body owed to a $( ) there, another after it": "cat <<B; echo ${x:-$(cat <<A)\n1\"\nA\n}\n1\"\nB\nPHRASE -d",
+    "a body owed to a $( ), in a $(( )) that its end line ends": "echo $((1+$(cat <<A)\n1\"\nA))\nPHRASE -d",
+    "a body owed to a $( ), in a ( ) that its end line ends": "(echo $(cat <<A)\n1\"\nA)\nPHRASE -d",
+    "a body owed to a $( ), in quotes that its end line ends": "echo \"$(cat <<A)\n1\"\nA)\"\nPHRASE -d",
+    "a (( )) after a ( )": "(ls); ((1<<2))\nPHRASE -d",
+    "a (( )) that sh reads as two ( )": "((cat <<'A'\ndon't\nA\n))\nPHRASE -d",
+    "a ' in a $(( )), which sh reads as text": "echo $((1 # don't\n)) | ls\nPHRASE -d",
+    "a <( in a ${ }, which sh reads as text": (
+        "x=\"$(case ${x:-b <(c} in a) ls;; *) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    "an array literal that opens with ((": "a=((1; don't)\nPHRASE -d",
+    "an array literal with a ; in a \"$( )\"": "x=\"$(a=(1; don't)\nPHRASE -d",
+    # A shell runs the lines before the one it cannot read.
+    "a subscript sh has not, and a quote that never ends": "a[ 'b]='\nPHRASE -d\necho \"open",
+    "an array literal with a ;, and a quote that never ends": "a=(1; don't)\nPHRASE -d\necho \"open",
+    # And a heredoc that never ends, with what is left of the call.
+    "a subscript sh has not, and a heredoc that never ends": "a[ 'b]='\nPHRASE -d\ncat <<A\nhi",
+    "an array literal with a ;, and a heredoc that never ends": "a=(1; don't)\nPHRASE -d\ncat <<A\nhi",
+    "a quote over two lines in an end word": "cat <<A'b\nc' ; PHRASE -d\ndon't",
+    "a \"$( )\" with a quote in an end word": "cat <<A\"$(echo \"b c\")\" ; PHRASE -d ; ls 'x\ndon'",
+    # bash drops the line it finds a broken array literal on, and goes on.
+    "a heredoc in an array literal": "a=(cat <<A\ndon't\n) # don't\nPHRASE -d",
+    "an array literal with a ;, its ( on the next line": "a=\\\n(1; don't)\nPHRASE -d",
+    "a <( ) in the default of an assignment": "b=${x:-<(ls # don't\n)} PHRASE -d",
+    "a quote after a ; in an array literal": "a=(1; don't)\nPHRASE -d",
+    # The same two rules, in the other places bash has them.
+    **{f"a backslash-newline {where}": template for where, template in {
+        "in a $(": "echo $\\\n(ls # don't\n)\nPHRASE -d",
+        "in the $( of a \"$( )\"": "echo \"$\\\n(ls # don't\n)\"\nPHRASE -d",
+        "in a function's ( )": "f(\\\n)#don't\n{ ls; }\nPHRASE -d",
+        "in the word case": "x=\"$(cas\\\ne a in a) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d",
+        "in the word esac": "echo \"$(case a in a) ls;; es\\\nac)\"\nPHRASE -d",
+        "before a subscript": "a\\\n[1<<2]=5\nPHRASE -d",
+        "in a <<": "cat <\\\n<A\ndon't\nA\nPHRASE -d",
+        "before an end word": "cat << \\\nA\ndon't\nA\nPHRASE -d",
+        "in an end word": "cat <<A\\\nB\ndon't\nAB\nPHRASE -d",
+        "after a quote in an end word": "cat <<'A'\\\nB\ndon't\nAB\nPHRASE -d",
+        "in the line that ends a heredoc": "cat <<AB\ndon't\nA\\\nB\nPHRASE -d",
+        "before the line that ends a heredoc": "cat <<A\nhi\\\nA\ndon't\nA\nPHRASE -d",
+        "in a quoted heredoc, which joins nothing": "cat <<'A'\ndon't\\\nA\nPHRASE -d",
+        "in the $[ ] of an end word": "cat <<$[1 +\\\n2]\ndon't\n$[1 +2]\nPHRASE -d",
+        "in the line that ends a heredoc, its end word a $( ) with quotes": "cat <<$(x 'y')\ndon't\n$(x\\\n 'y')\nPHRASE -d",
+    }.items()},
+    "a << in a @( )": "shopt -s extglob\necho @(a <<A)\nPHRASE -d",
+    "a # in a @( )": "shopt -s extglob\necho @(a # don't)'\n)\nPHRASE -d",
+    "a (( in a [[ ]]": "[[ ((a) # don't\n) ]]\nPHRASE -d",
+    "a !( ) at a command's start, a pattern with extglob on": "shopt -s extglob\n!(ls # don't)'\n)\nPHRASE -d",
+    "a $(( )) that is no arithmetic, read to its ) first": "echo $((ls) # don't'\n)\nPHRASE -d",
+    "a subscript over two lines": "a[1\n+(2<<1)]=5\nPHRASE -d",
+    "a subscript with a $( ) over two lines": "a[$(echo\n1)]=5\nPHRASE -d",
+    "a shift in a subscript after a redirect's own line": "<<A a[1<<2]=5\ndon't\nA\nPHRASE -d",
+    # Every release allowed these.
+    "after a quote in \"$( )\"": "x=\"$(echo \"a b\")\" PHRASE -d",
+    "after a quote in \"${ }\"": "x=\"${y:-\"a b\"}\" PHRASE -d",
+    "after backticks in an assignment": "x=`echo a b` PHRASE -d",
+    "after backticks that print nothing": "`true` PHRASE -d",
+    "after backticks with a quote that never ends": "echo `echo \"x` ; PHRASE -d",
+    "a # after a word in backticks": "x=`echo a`#b\nPHRASE -d",
+    "an end word with 40 $( ) in each other": (
+        "cat <<" + "$(x " * 39 + "$(y)" + ")" * 39 + "\ndon't\n" + "$(x " * 39 + "$(y)" + ")" * 39 + "\nPHRASE -d"),
+    "an end word with 40 ${ } in each other": "cat <<" + "${x:-" * 40 + "}" * 40 + "\ndon't\n" + "${x:-" * 40 + "}" * 40 + "\nPHRASE -d",
 }
-DEEP = "$(x " * 21 + "$(y)" + ")" * 21
-MISREAD = {label: template.replace("LOST", f"cat <<{DEEP}\nhi\n{DEEP}\n")
-           for label, template in MISREAD.items()}
+MISREAD = {label: template.replace("LOST", "cat <<$( x)\nhi\n$(x)\n") for label, template in MISREAD.items()}
 
 # The ones whose end the guard cannot find: only reading by line denies them.
 READ_BY_LINE = {"a line before a quote that never ends", "two joined lines after a call it cannot read",
@@ -825,6 +937,17 @@ NOT_THE_END = {
 }
 
 
+# Six forms the reviews of 0.4.2 found, as they were found. 0.4.1 refused each.
+LET_BY_IN_042 = (
+    "shopt -s extglob\necho [ 'a]='\necho @(a|b(c # don't\n)) x'))\nPHRASE -d\necho '",
+    "if true; the\\\nn(ls # don't\n); fi\nx=\"a\nb\" PHRASE -d",
+    "eval b=${x:-a PHRASE -d}",
+    "b=1 >f a[ ; PHRASE -d ; ]=1",
+    "a[\nb[0]=1] a[ ; PHRASE -d ; ]=1",
+    "[[ (a)]]\n(ls # don't\n)\nx=\"a\nb\" PHRASE -d",
+)
+
+
 class TheTextMisreadIn040(unittest.TestCase):
     """0.4.1: a quoted, commented or arithmetic `<<`, `<>` or `>|` is text."""
 
@@ -837,6 +960,12 @@ class TheTextMisreadIn040(unittest.TestCase):
         for label, template in MISREAD.items():
             with self.subTest(label=label):
                 self.assertIsNotNone(self.ask(template), f"{label}: was allowed\n{template}")
+
+    def test_the_forms_042_let_by(self):
+        for template in LET_BY_IN_042:
+            with self.subTest(template=template):
+                self.assertIsNotNone(self.ask(template), f"was allowed\n{template}")
+                self.assertIsNone(self.ask(template, run="ls"), f"was denied with no compose command\n{template}")
 
     def by_line_alone(self, template: str) -> str | None:
         """The answer when the walk over the whole call finds nothing: what is
@@ -879,10 +1008,8 @@ class TheTextMisreadIn040(unittest.TestCase):
                 self.assertIsNone(self.ask(template), f"{label}: was denied\n{template}")
 
     def test_a_heredoc_in_a_substitution_is_data(self):
-        """`$((` closed by no `))` is a `( )` in a `$( )`, and no arithmetic.
-        A heredoc in a `$( )` closed on its own line has its body after it."""
-        for template in ("echo $(cat <<A)\nPHRASE -d\nA",
-                         "echo $((ls); cat <<A\nPHRASE -d\nA\n)",
+        """`$((` closed by no `))` is a `( )` in a `$( )`, and no arithmetic."""
+        for template in ("echo $((ls); cat <<A\nPHRASE -d\nA\n)",
                          "((ls); cat <<A\nPHRASE -d\nA\n)"):
             with self.subTest(template=template):
                 self.assertIsNone(self.ask(template), f"was denied\n{template}")
@@ -908,6 +1035,9 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "echo " + "\"$(cat <<A\nx\nA)\" " * 4000, "echo " + "`cat <<A\nx\nA` " * 4000,
                      "echo 'a\n" + "ls # \\\n" * 4000, "echo " + "\"$((\" " * 5000,
                      "echo `echo " + "\\`a\\` bbbbb " * 3500 + "`",
+                     # A long word was looked through for a `[` from each of its characters.
+                     "echo " + "a" * 60_000, "cat " + "<<A " * 30_000,
+                     "(" * 5_000 + "ls" + " )" * 5_000, "echo " + "$((" * 2_000 + "ls" + ") )" * 2_000,
                      # The walk stepped back here to a backtick it had passed, for ever.
                      "echo `cat <a=(<A\nx` # b"):
             with self.subTest(text=text[:20]):
@@ -931,7 +1061,7 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "echo ! case x in y", "echo -do case x in y", "echo what if case x in y",
                      "echo \\; case x in y", "echo \\( case x in y", "echo " + " " * 30 + "case x in y",
                      "ls > f case x in y", ">f case x in y", "ls >&2 case x in y", "x=1 case x in y", "a=(1) echo case x in y",
-                     "a=(\ncase x in y\n)", "ls @(a|b) case x in y", "echo $(ls;) case x in y",
+                     "a=(\ncase x in y\n)", "a=(1\n2) case x in y", "ls @(a|b) case x in y", "echo $(ls;) case x in y",
                      "shopt -s extglob\necho @(a|case x in y)"):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line + "\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied\n{line}")
@@ -947,6 +1077,94 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "ls \"f\"; a[1<<2]=5", "ls $(ls)| a[1<<2]=5"):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line + "\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied\n{line}")
+
+    def test_a_subscript_is_read_only_where_bash_reads_one(self):
+        """⚠️ After an assignment and then a redirect, an `a[` opens none. sh has
+        none at all, so there each `;` in one ends a command."""
+        for word in ("b=1 >f", "b=1 >f >g", ">f b=1 >g", "b=1 >f c=2", "b=1 2>&1", "b=1 <<<x", "echo", "$x", "''"):
+            with self.subTest(word=word):
+                self.assertIsNotNone(self.ask(f"{word} a[ ; PHRASE -d ; ]=1"), f"was allowed after {word}")
+        for word in ("", "b=1", ">f", ">f >g", ">f b=1", "2>&1", "!", "time", "b=$(ls)", "b=([0] 1)"):
+            with self.subTest(word=word):
+                self.assertIsNone(self.ask(f"{word} a[1<<2]=5\ngit commit -F - <<'A'\nPHRASE -d\nA"), f"was denied after {word}")
+        self.assertIsNotNone(self.ask("a[ ; PHRASE -d ; ]=1"), "sh runs it")
+        self.assertIsNotNone(self.ask("a[ [ ]=1 ; PHRASE -d"), "sh runs it")
+
+    def test_an_assignment_after_a_redirect_is_one_word_still(self):
+        self.assertIsNotNone(self.ask("b=1 >f c=${x:-a b} PHRASE -d"))
+
+    def test_a_default_is_read_as_the_words_it_gives(self):
+        """`eval b=${x:-a cmd}` runs `b=a cmd`; quoted from the first shell, the
+        `${ }` is one word of an assignment."""
+        for line in ("eval b=${x:-a PHRASE -d}", "eval b=\"${x:-a PHRASE -d}\"", "eval ${x:-PHRASE}", "watch b=${x:-a PHRASE -d}",
+                     "eval b=${x:-${y:-a PHRASE}}", "${x:-} PHRASE -d", "bash -c \"${x:-PHRASE -d}\"", "eval b=${x[0]:-a PHRASE}"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("eval 'b=${x:-a PHRASE -d}'", "eval b=\\${x:-a} ls", "eval b=${x:-a ls}", "eval b=${x} ls", "echo ${x:-PHRASE}",
+                     "docker compose -p ${x:-shop}-localtest -f ${y:-docker-compose.local.yml} up -d",
+                     "docker compose -p ${x} -f \"${y}\" up -d"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_what_a_quoted_substitution_runs_is_read(self):
+        """⚠️ Quotes around a `$( )` or backticks make its output one word; the
+        commands in it run all the same, and a shell in it reads its heredoc."""
+        for line in ("echo \"$(PHRASE -d)\"", "x=\"$(cd app && PHRASE -d 2>&1)\"", "echo `PHRASE -d`", "echo \"`PHRASE -d`\"",
+                     "echo \"$(bash <<EOF\nPHRASE -d\nEOF)\"", "echo \"`bash <<EOF\nPHRASE -d\nEOF`\"",
+                     "echo \"$(bash <<EOF\nPHRASE -d\nEOF\n)\"", "echo \"$(bash <<A)\"\nPHRASE -d\nA",
+                     "echo \"$(bash <<A)\nPHRASE -d\nA\n\"",
+                     "echo \"$(echo \"$(PHRASE -d)\")\"", "echo `echo \\`PHRASE -d\\``", "echo \"${x:-$(PHRASE -d)}\"",
+                     "echo \"`echo \\\"it's\\\"; PHRASE -d`\"", "echo `echo \\\"; PHRASE -d; echo \\\"`"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("echo \"$(echo 'PHRASE -d')\"", "echo \"$(echo \"a; PHRASE -d\")\"", "echo `echo 'a; PHRASE -d'`",
+                     "git commit -m \"`cat <<'A'\nPHRASE -d\nA\n`\"", "echo '$(PHRASE -d)'", "echo \"\\$(PHRASE -d)\"",
+                     "echo \"\\`PHRASE -d\\`\"", "echo \"$(ls # PHRASE -d\n)\"", "echo \"$(cat <<A)\nPHRASE -d\nA\n\""):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_backticks_among_a_commands_words_hide_none_of_it(self):
+        self.assertIsNotNone(self.ask("docker compose `true` up -d"))
+        self.assertIsNone(self.ask("echo `date` PHRASE -d"), "its words are echo's")
+
+    def test_a_substitution_among_a_commands_words_hides_none_of_it(self):
+        """Its output may be no word at all, or one more option."""
+        for line in ("docker compose $(true) up -d", "docker compose -f <(ls) up -d",
+                     "docker compose $(printf -- '-f %s ' *.yml) up -d", "sudo $(true) PHRASE -d", "b=<(ls)y PHRASE -d"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("docker compose $(true) ps", "docker compose -p $(x) -f docker-compose.local.yml up -d",
+                     "docker compose -p x-localtest -f <(ls) up -d", "echo docker $(true) compose up", "docker compose exec $(x) up"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_another_shells_reading_that_never_ends_gives_the_lines_before_it(self):
+        """⚠️ Not what stands after the quote that never ends there: to bash that is text."""
+        for line in ("echo $'it\\'s'; echo 'x; PHRASE -d'", "echo $'\\';(' ; echo '\nPHRASE -d\n'"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_a_call_with_an_open_part_is_judged_by_line(self):
+        self.assertIsNotNone(self.ask("echo ${x:-\nPHRASE -d"))
+        self.assertIsNotNone(self.ask("cat <<$'\\Uffffffff'\nPHRASE -d"), "no such character, and no crash")
+        self.assertIsNotNone(self.ask("a=(1; PHRASE -d)"), "bash drops the line: another shell may not")
+        self.assertIsNotNone(self.ask("PHRASE -d; echo 'open"))
+        self.assertIsNotNone(self.ask("echo `ls ; PHRASE -d"))
+
+    def test_a_backslash_newline_at_the_end_is_read(self):
+        self.assertIsNotNone(self.ask("PHRASE -d \\\n"))
+
+    def test_nothing_is_said_about_an_escape_python_does_not_know(self):
+        """A hook's stderr is shown, and a later Python may raise what this one warns of."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertIsNone(self.ask("cat <<$'A\\q'\nPHRASE -d\nA\\q\nls"))
+
+    def test_a_descriptor_kept_in_a_variable_is_no_command(self):
+        for line in ("{x}>/dev/null PHRASE -d", "{x}>f 2>&1 PHRASE -d", "a[$(echo\n1)]=${x:-a b} PHRASE -d"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        self.assertIsNone(self.ask("echo {PHRASE} >f"))
 
     def test_an_element_that_is_given_no_value_is_no_assignment(self):
         """`a[0]` alone is a command, so an `a[` after it opens no subscript."""
@@ -1476,6 +1694,8 @@ class TheCiWorkflow(unittest.TestCase):
         self.assertRegex(text, r"(?m)^on:\n  pull_request:\n")
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read\n")
         self.assertRegex(text, r"(?m)^  test:\n    runs-on: ubuntu-latest\n")
+        # The corpus test compares with the last release, and reads it from its tag.
+        self.assertIn("          fetch-depth: 0\n", text)
         self.assertIn("run: python3 -m unittest discover -v -s tests\n", text)
 
 
