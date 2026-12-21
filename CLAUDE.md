@@ -14,7 +14,8 @@ lines and a link per page.
 - **CI**: `.github/workflows/test.yml` has one job with the id `test`, because
   the merge check reads that check name. It runs on GitHub's `ubuntu-latest`
   only, never on a self-hosted runner: the repo is meant to go public, and a
-  test pins this.
+  test pins this. Another pins the checkout's `fetch-depth: 0`: the corpus test
+  reads the last release from its tag.
 - **Versions**: each guard has a `__version__`. A release is a tag (`v0.1.0`)
   made after the merge, never from a PR.
 - **Plugin**: `.claude-plugin/plugin.json` and `marketplace.json` carry one
@@ -43,6 +44,18 @@ lines and a link per page.
   an assignment, an argument, the `in` of a `case`), and only there do `case`,
   `esac` and a subscript open. Never judge that by the text just before the
   word, nor read the word after `case` with a pattern: it may be a `$(...)`.
+  bash and sh read some calls in two ways, so `verdict()` asks each of
+  `other_readings()` and refuses when any finds the command: a form that only
+  one of them runs goes in the reading that has it, not in the usual one. Each
+  `${...}` is judged as the words it holds, and as one word or none
+  (`as_one_word()`): a `-f` in a `${F:+-f $F}` may not be there.
+  `tests/test_compose_guard_corpus.py` asks the last release tag and this copy
+  the same calls, and fails on one that only the release refuses. Then run
+  `python3 tests/ask_shells.py` (Linux, by hand, never in CI): it asks real
+  bash and dash in a jail, prints the live calls, which are bugs to fix, and
+  writes the rest to `tests/compose_guard_harmless.json`. Never add one there
+  by hand. The corpus holds only shapes the tests have, so a new kind of shape
+  needs a test first.
   Its docstring and page say to move a pinned copy with `shared_checks.py
   update compose_guard <release>`, never by a copy. shellparse also holds git's own options
   (`GIT_TAKES`, `git_verb()`): one table for every guard that reads git, never

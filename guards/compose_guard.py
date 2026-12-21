@@ -52,7 +52,8 @@ runs, read as a command line of its own; the command after `watch -x` and
 find's `-exec`, wherever it stands among find's tests; a heredoc or a
 here-string (`<<<`) fed to a shell, or to `su`, `sudo -i` or `doas -s`;
 what backticks or a `$(...)` run, in double quotes too; the command after a
-word the shell fills in (`$SUDO`), and docker's subcommand after one; and
+word the shell fills in (`$SUDO`), past sudo's options after it, and docker's
+subcommand after one; the words a brace expansion gives (`{sudo,docker}`); and
 each command after `|&` or an operator glued to another (`)&&`), in a
 `<(...)` or `>(...)`, or behind a redirect that stands before it.
 
@@ -79,7 +80,7 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 
 # Where a project tunes this guard, relative to its root.
 CONFIG = Path(".claude") / "guards.json"
@@ -285,9 +286,11 @@ BRACKET = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|([(\[{])|[)\]}]""", re.DO
 # argument; an assignment or the command, after a redirect that an assignment
 # stands before, where `a[` opens no subscript; the same after an assignment;
 # the same after a redirect; a command's first word, the only place where
-# `case`, `do` or `{` is a keyword; or the `in` of a `case`. Up to 0.4.1 the
-# text just before it was looked at, so `echo to do case x in y` opened a case.
-ARGUMENT, LATE, ASSIGNMENT, REDIRECTED, COMMAND, IN = range(6)
+# `case`, `do` or `{` is a keyword; the `in` of a `case`; or, in sh, what follows
+# one of CLOSERS: a keyword still, past a redirect too (`fi >f esac`). Up to 0.4.1
+# the text just before it was looked at, so `echo to do case x in y` opened a case.
+ARGUMENT, LATE, ASSIGNMENT, REDIRECTED, COMMAND, IN, CLOSED = range(7)
+CLOSERS = {"esac", "fi", "done", "}"}  # and the `)` of a `( )`
 PAST_REDIRECT = {COMMAND: REDIRECTED, ASSIGNMENT: LATE}
 ASSIGNS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")  # `a[0]=x` is one from its `]` on
 JOINED = 4096  # how much of the lines a backslash joins to a heredoc's line is kept
@@ -326,6 +329,15 @@ FILLED_SIGN = re.compile(FILLED + r"(?:\}|\$\{(?:(?:\w+|[@*?!$-])(?:\[[^\]\1]*\]
 # A word with nothing of its own: `$x`, `$1$2`, or the `$` scan() leaves for a `$(...)`.
 # ⚠️ `$$` is two of those here. With a second way to read it, 40 of them took over 10 s.
 FILLED_WORD = re.compile(r"(?:\$(?:\w+|[@*#?!-])?)+")
+# What in_braces() reads a scanned text by: a quoted string, an escaped character,
+# the start or the end of a `${...}`, a sign that counts there, or any other text.
+BRACE_PIECE = re.compile(r"""\x00(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.)|\x01(?:\$\{|\})|\.\.|[^\s;&|()<>{},.\x00\x01]+|.""", re.DOTALL)
+SEQUENCE = re.compile(r"\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?\}")
+# How many characters it may look at again or write anew, and how deep braces
+# are read in each other. ⚠️ 40 `{a,b}` in a row are 2 ** 40 words. What is past
+# that stays as written.
+ROOM = 100_000
+DEEP = 50
 # What a backslash and a letter stand for in `$'...'`.
 ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
            "\\": "\\", "'": "'", '"': '"', "?": "?"}
@@ -367,6 +379,94 @@ def as_one_word(text: str) -> str:
             kept += [text[at:sign.start()], "" if sign[0][-1] == "+" else "$"]
         depth += 1
     return "".join(kept) + ("" if depth else text[at:])
+
+
+def in_braces(text: str) -> str:
+    """The scanned text with each brace expansion written out, as bash, zsh and
+    ksh do before anything else: `{sudo,docker} up` is `sudo docker up`.
+
+    ⚠️ `$x{,}` is `$x $x`, and `{,}` no word at all. A word that was written out
+    gets a MARK, since none of its words is a keyword: `{do,docker}`."""
+    if "{" not in text or not ("," in text or ".." in text):
+        return text
+    room = [ROOM]
+    out: list[str] = []
+    word: list[str] = []
+    depth = 0  # of the `${...}` it is in: bash writes nothing out there, and it is one piece of the word
+
+    def end_of_word() -> None:
+        made = brace_words(word, room) if "{" in word else []
+        whole = "".join(word)
+        out.append(whole if made in ([], [whole]) else " ".join(MARK + one for one in made if one))
+        word.clear()
+
+    for match in BRACE_PIECE.finditer(text):
+        piece = match[0]
+        if depth:
+            word[-1] += piece
+        elif piece in WORD_START:
+            end_of_word()
+            out.append(piece)
+        else:
+            word.append(piece)
+        depth += (piece == FILLED + "${") - (piece == FILLED + "}")
+    end_of_word()
+    return "".join(out)
+
+
+def brace_words(word: list[str], room: list[int], depth: int = 0) -> list[str]:
+    """The words bash makes of this one, which is given in BRACE_PIECEs. Of a
+    `{1..9}` the first and the last."""
+    made = [""]
+    at = 0
+    while at < len(word):
+        start = at
+        while at < len(word) and word[at] != "{":
+            at += 1
+        choices = ["".join(word[start:at])]
+        if at == start:
+            choices, at = brace_choices(word, at, room, depth)
+        product = []
+        for one, choice in ((one, choice) for one in made for choice in choices):
+            if room[0] < 0:
+                break
+            product.append(one + choice)
+            room[0] -= len(product[-1]) + 1
+        made = product
+    return made
+
+
+def brace_choices(word: list[str], at: int, room: list[int], depth: int) -> tuple[list[str], int]:
+    """What the `{` at `at` gives, and the place after its end. ⚠️ As in bash, a
+    `}` ends it only after a comma or a `..`: `{a},b}` is `a}` and `b`. And the
+    `{` of a `{}` opens nothing."""
+    level = 0
+    parts = [at + 1]  # where each choice starts
+    dots = closed = False
+    end = at
+    opens = word[at + 1:at + 2] != ["}"] and depth < DEEP and room[0] > 0
+    for end in range(at + 1, len(word) if opens else 0):
+        piece = word[end]
+        if piece == "{":
+            level += 1
+        elif piece == "}" and level:
+            level -= 1
+        elif piece == "}" and (dots or parts[1:]):
+            closed = True
+            break
+        elif piece == "," and not level:
+            parts.append(end + 1)
+        elif piece == ".." and not level:
+            dots = True
+    room[0] -= end - at
+    if not closed:
+        return ["{"], at + 1
+    if parts[1:]:
+        return [made for start, stop in zip(parts, [*parts[1:], end + 1])
+                for made in brace_words(word[start:stop - 1], room, depth + 1)], end + 1
+    whole = "".join(word[at:end + 1])
+    sequence = SEQUENCE.fullmatch(whole)
+    return list(dict.fromkeys(sequence.groups())) if sequence else [whole], end + 1
 
 
 # Each starts a new command. ⚠️ `if`, `elif`, `while`, `until` and `!` too:
@@ -600,7 +700,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
                 here.state, here.redirected = PAST_REDIRECT.get(here.state, here.state), False
             else:
                 word = here.state
-                if word == COMMAND and (opened := RESERVED.match(command, at)):
+                if word in (COMMAND, CLOSED) and (opened := RESERVED.match(command, at)):
                     reserved = opened[0]
                 if (sh and reserved in BASH_ONLY) or (bash and command.startswith("!(", at)):
                     reserved = ""
@@ -610,7 +710,7 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
                 elif here.later is not None:
                     here.state, here.later = here.later, None
                 elif reserved or word == IN:
-                    here.state = COMMAND
+                    here.state = CLOSED if sh and reserved in CLOSERS else COMMAND
                 elif word == ARGUMENT or not ASSIGNS.match(command, at):
                     here.state = ARGUMENT
                 elif word != LATE:
@@ -782,14 +882,14 @@ def scan(command: str, sh: bool = False, bash: bool = False, whole: bool = False
             elif before == "=":
                 inside.append("=)")
             else:  # where a command starts, a keyword's end too (`then(ls)`), or a function's `()`
-                groups = here.state == COMMAND or FUNCTION.match(command, at)
+                groups = here.state in (COMMAND, CLOSED) or FUNCTION.match(command, at)
                 inside.append(")" if groups else "@)")
         elif char == ")" and where == "$)":
             piece = end_substitution()
         elif char in ")]}" and where[-1:] == char:
             inside.pop()
             if where == ")":
-                here.state = COMMAND
+                here.state = CLOSED if sh else COMMAND
             elif where == "=]" and "=)" not in inside[-1:]:  # `a[0]` alone is a command
                 here.state = ASSIGNMENT if command.startswith(("=", "+="), at + 1) else ARGUMENT
             elif char == "}":
@@ -939,9 +1039,9 @@ def fed_to_shell(line: str, count: int, following: str) -> list[bool]:
     if not any(name in text for name in STARTS_SHELL):
         return [False] * count
     try:
-        tokens = tokenise(line)
+        tokens = tokenise(in_braces(line))
         if tokens[-1:] in (["|"], ["|&"]):
-            tokens += tokenise(scan(following)[0])
+            tokens += tokenise(in_braces(scan(following)[0]))
     except ValueError:
         return [False] * count
     plain = is_plain_list(tokens)
@@ -986,7 +1086,7 @@ def reads_commands(words: list[str]) -> bool:
     starts the user's shell; and for sudo or doas with no command left, as
     `sudo -i`, `sudo -s` or `doas -s`, which start one. (A `sudo -l` or `-v`
     with a heredoc reads none, and is read as if it did: errs toward reading.)"""
-    run = unwrap(words)
+    run = unwrap(words, True)
     if not run:
         return any(program(word) in ("sudo", "doas") for word in words)
     name = program(run[0])
@@ -1062,8 +1162,12 @@ def judge_reading(lines: str, reading: tuple[str, list[str], bool], judged: set[
             return reason
     here: list[list[str]] = []
     commands = simple_commands(tokens, here)
-    if FILLED in text:
-        commands += simple_commands(tokens_of(as_one_word(text))[0], here)
+    others = [as_one_word(text)] if FILLED in text else []
+    # ⚠️ Beside the text as it stands: dash knows no braces.
+    others += [in_braces(one) for one in (text, *others)]
+    for other in dict.fromkeys(others):
+        if other != text:
+            commands += simple_commands(tokens_of(other)[0], here)
     for words, strings in zip(commands, here):
         # ⚠️ Each command answers for itself only, and the first refusal
         # wins: an allowed `docker compose ps` must not end the reading of
@@ -1146,7 +1250,10 @@ def program(word: str) -> str:
 
 def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None, depth: int) -> str | None:
     """The reason to deny one command, or None."""
-    words = unwrap(words)
+    usual, behind = unwrap(words), unwrap(words, True)
+    if behind != usual and (reason := judge(behind, config, cwd, depth)):
+        return reason
+    words = usual
     if not words or depth > NESTING:
         return None
     name = program(words[0])
@@ -1179,11 +1286,15 @@ def judge(words: list[str], config: dict[str, tuple[str, ...]], cwd: str | None,
     return None
 
 
-def unwrap(words: list[str]) -> list[str]:
+def unwrap(words: list[str], sudo: bool = False) -> list[str]:
     """The command itself: past each `VAR=x`, and each wrapper (`sudo -E`,
     `timeout 60`, `nice -n 5`) with its options, however they are stacked.
     ⚠️ And past each word that is all the shell's to fill in (`$SUDO`, `$(which
-    sudo)`): it may be a wrapper, or no word. `$HOME/bin/docker` is a docker."""
+    sudo)`): it may be a wrapper, or no word. `$HOME/bin/docker` is a docker.
+
+    `sudo`: options after such a word or a `VAR=x` are read as sudo's (`$SUDO -E
+    docker ...`, `sudo A=1 -E docker ...`). ⚠️ Not all they can be: `$FIND -name
+    x -exec ...` are find's, so the caller asks both ways."""
     while words:
         past = 0
         while past < len(words) and (
@@ -1191,6 +1302,8 @@ def unwrap(words: list[str]) -> list[str]:
             past += 1
         if past:
             words = words[past:]
+            if sudo and words and words[0].startswith("-"):
+                words = ["sudo", *words]
             continue
         name = program(words[0])
         if name not in WRAPPERS:

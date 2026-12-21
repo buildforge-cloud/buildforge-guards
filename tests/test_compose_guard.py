@@ -13,6 +13,7 @@ Stdlib only, like the guard: a stranger runs these with nothing installed.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -855,7 +856,14 @@ MISREAD = {
     "a subscript over two lines": "a[1\n+(2<<1)]=5\nPHRASE -d",
     "a subscript with a $( ) over two lines": "a[$(echo\n1)]=5\nPHRASE -d",
     "a shift in a subscript after a redirect's own line": "<<A a[1<<2]=5\ndon't\nA\nPHRASE -d",
-    # Every release allowed these.
+    # Every release allowed these. dash still knows a keyword after the redirect of a
+    # command that a keyword or a `)` ended; bash takes the `esac` for a word.
+    **{f"an esac after `{end}{redirect}`, in sh alone": f"echo \"$(case a in a) {end}{redirect} esac)\"\nPHRASE -d"
+       for end in ("case b in b) ls;; esac", "if ls; then ls; fi", "while false; do ls; done", "{ ls; }", "(ls)")
+       for redirect in (">f", "<<A", " >f 2>&1", " >f <<A")},
+    "the word esac after a redirect that starts a command": (
+        "x=\"$(case a in b) if >f esac; then ls; fi;; a) cat <<'A'\ndon't \"\nA\n;; esac)\"; PHRASE -d"),
+    "a comment in the ( ) of a function": "f() (ls # don't\n)\nPHRASE -d",
     "after a quote in \"$( )\"": "x=\"$(echo \"a b\")\" PHRASE -d",
     "after a quote in \"${ }\"": "x=\"${y:-\"a b\"}\" PHRASE -d",
     "after backticks in an assignment": "x=`echo a b` PHRASE -d",
@@ -1050,7 +1058,11 @@ class TheTextMisreadIn040(unittest.TestCase):
                      # The walk stepped back here to a backtick it had passed, for ever.
                      "echo `cat <a=(<A\nx` # b",
                      # `$$` could be read as one variable or as two.
-                     "$" * 40 + "/a", "$(a)" * 40 + "/a"):
+                     "$" * 40 + "/a", "$(a)" * 40 + "/a",
+                     # Braces: many open, many in each other, and 2 ** 40 words from one.
+                     "echo " + "{" * 50_000 + ",", "echo " + "{a," * 5_000 + "b" + "}" * 5_000, "echo " + "{a,b}" * 40,
+                     "echo " + ("{" + "a," * 10_000 + "}") * 2, "echo " + ("{a," * 40 + "b" + "}" * 40 + " ") * 300,
+                     "echo " + "{a,b}{c,d}{e,f} " * 4_000, "echo " + "{a," * 20_000):
             with self.subTest(text=text[:20]):
                 started = time.monotonic()
                 done = run_guard({"tool_input": {"command": text + "\ndocker compose up -d"}},
@@ -1162,6 +1174,55 @@ class TheTextMisreadIn040(unittest.TestCase):
                      "$SUDO echo PHRASE", "git commit -m \"`date` PHRASE\""):
             with self.subTest(line=line):
                 self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_the_options_after_a_word_the_shell_fills_in_are_sudos(self):
+        """`$SUDO -E cmd`: the `-E` is no program, but an option of what the variable holds."""
+        for line in ("$SUDO -E PHRASE -d", "$SUDO -E -H PHRASE -d", "$SUDO -u root PHRASE -d", "$SUDO -Eu root -- PHRASE -d",
+                     "\"$SUDO\" -E PHRASE -d", "${SUDO} -E PHRASE -d", "${SUDO:-sudo} -E PHRASE -d", "$(which sudo) -E PHRASE -d",
+                     "`which sudo` -E PHRASE -d", "cd app && $SUDO -n PHRASE -d", "$SUDO -E A=1 PHRASE -d", "$SUDO -E $NICE PHRASE -d",
+                     "sudo $OPTS -u root PHRASE -d", "sudo A=1 -E PHRASE -d", "$SUDO -E timeout 60 PHRASE -d", "$SUDO -E $HOME/bin/PHRASE -d",
+                     "$SUDO -E docker run nginx", "$SUDO -E docker-compose up -d", "$SUDO -E bash -c 'PHRASE -d'",
+                     "$SUDO -E bash <<'A'\nPHRASE -d\nA", "$SUDO -E bash <<< 'PHRASE -d'", "bash -c '$SUDO -E PHRASE -d'",
+                     # What stands after a variable may be the rest of a find too.
+                     "$FIND -name x -exec PHRASE -d \\;", "find . ! $x -exec PHRASE -d \\;"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("$SUDO -E ls", "$SUDO -E", "$SUDO -E docker compose ps", "$SUDO -E echo PHRASE", "$SUDO -u docker compose up",
+                     "$SUDO -E docker compose -p x-localtest -f docker-compose.local.yml up -d", "$SUDO -E 'PHRASE'",
+                     "$GREP -rn 'PHRASE' docs", "$SUDO -E cat <<'A'\nPHRASE -d\nA", "find . ! -name PHRASE"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_a_brace_expansion_is_read_as_the_words_it_gives(self):
+        """bash writes `{a,b}` out before anything else: `$x{,}` is `$x $x`, and may be no word."""
+        for line in ("$x{,} PHRASE -d", "$SUDO{,} PHRASE -d", "$x{a,b} PHRASE -d", "{sudo,docker} compose up -d", "{docker,compose,up,-d}",
+                     "{,docker} compose up -d", "docker {compose,up}", "docker {-D},compose} up", "docker {-D{1..2}},compose} up", "{sudo,${x:-docker compose},up}", "docker compose {up,-d}", "docker compose u{p,}", "{,} PHRASE -d",
+                     "$x{1..3} PHRASE -d", "$x{a..c..2} PHRASE -d", "$x{,}{,} PHRASE -d", "{{sudo,-E},docker} compose up",
+                     "docke{r..r} compose up", "{sudo,'docker'} compose up", "{sudo,\"docker\"} compose up", "{sudo,-p,\"a b\",docker} compose up",
+                     "{sudo,-p,a\\ b,docker} compose up", "{nice,$(true),docker} compose up", "{docker,$x,compose,up}", "{sudo,-u,${x:-b c},docker} compose up",
+                     "$(true){,} PHRASE -d", "`true`{,} PHRASE -d", "${x}{,} PHRASE -d", "\"$x\"{,} PHRASE -d", "cd app;$x{,} PHRASE -d",
+                     "sudo $x{,} PHRASE -d", "$x{,} docker run nginx", "x=\"$($x{,} PHRASE -d)\"", "bash -c '{docker,compose,up}'",
+                     "eval {docker,compose,up}", "find . -exec {docker,compose,up} \\;", "$x{,} bash <<'A'\nPHRASE -d\nA",
+                     "{sudo,bash} <<'A'\nPHRASE -d\nA", "cat <<'A' |\nPHRASE -d\nA\n{sudo,bash}", "docker compose >f{,} up", "{docker,compose}>f up", "{docker,\\\ncompose} up"):
+            with self.subTest(line=line):
+                self.assertIsNotNone(self.ask(line), f"was allowed\n{line}")
+        for line in ("echo {a,b}", "cp x{,.bak}", "echo {docker,compose,up}", "echo {do,docker} compose ps", "mkdir -p {docker,compose}/up",
+                     "{docker,compose} ps", "$x{,} docker compose ps", "$x{,} ls", "'{sudo,docker}' compose up", "\"{sudo,docker}\" compose up",
+                     "\\{sudo,docker} compose up", "{sudo\\,docker} compose up", "{sudo,docker\\} compose up", "{sudo','docker} compose up",
+                     "{sudo, docker} compose up", "{docker} compose up", "docker {} compose ps", "docker compose {},up}", "docker compose exec web {up,down}",
+                     "echo {{docker,compose},up}", "echo ${x:-{docker,compose}} up", "f() { echo a,b; }", "git show HEAD@{1} {a,b}",
+                     "echo {do,docker} compose up", "docker compose ${x:-{a,up}}", "echo '{docker,compose,up}'", "git commit -m '$x{,} PHRASE'", "cat <<A\n{docker,compose,up}\nA"):
+            with self.subTest(line=line):
+                self.assertIsNone(self.ask(line), f"was denied\n{line}")
+
+    def test_braces_very_deep_in_each_other_do_not_stop_the_guard(self):
+        """⚠️ An error in the guard lets the call through, one for too many calls in each other too."""
+        limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(len(inspect.stack()) + 250)
+        try:
+            self.assertIsNotNone(self.ask("echo " + "{a," * 200 + "b" + "}" * 200 + "; PHRASE -d"))
+        finally:
+            sys.setrecursionlimit(limit)
 
     def test_a_docker_named_by_a_path_in_a_variable_is_docker(self):
         """⚠️ `$SUDO` may be a wrapper or no word. `$HOME/bin/docker` is a program with a name."""
