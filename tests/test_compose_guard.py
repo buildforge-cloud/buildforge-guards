@@ -704,8 +704,7 @@ MISREAD = {
     "a case in a $( ) in a [[ ]]": (
         "[[ -n \"$(case a in a) cat <<'A'\ndon't \"\nA\n;; esac)\" ]]; PHRASE -d"),
     "the words `]] case x in` as arguments in \"$( )\"": "echo \"$(echo ]] case x in y)\"\nPHRASE -d",
-    "a shift after $(( )) nested very deep": (
-        "echo " + "$((" * 700 + "1" + "))" * 700 + "\necho $((1<<2))\nPHRASE -d"),
+    "shifts in $(( )) nested very deep": "echo " + "$((1<<2+" * 700 + "1" + "))" * 700 + "\nPHRASE -d",
     "a case in a <( ) in \"$( )\"": (
         "x=\"$(cat <(case a in a) ls;; esac); cat <<'A'\ndon't \"\nA\n)\"; PHRASE -d"),
     "a comment right after a function's ( )": "f()#don't\n{ ls; }\nPHRASE -d",
