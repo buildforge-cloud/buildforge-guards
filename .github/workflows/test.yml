@@ -19,5 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The tags too: test_compose_guard_corpus.py compares with the last release.
+          fetch-depth: 0
       - name: Run the tests
         run: python3 -m unittest discover -v -s tests
