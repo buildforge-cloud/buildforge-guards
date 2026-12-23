@@ -160,8 +160,8 @@ other guards, and so the plugin and `examples/settings.json`, need 3.9.
 1. Copy [`guards/compose_guard.py`](../guards/compose_guard.py) and
    [`guards/compose_wrappers.py`](../guards/compose_wrappers.py), the
    wrapper reader it imports, to `.claude/hooks/` in your project. Both go
-   in the same folder: without the second, the guard allows every call and
-   says why on stderr. A project that pins the files at a release, as one
+   in the same folder: without the second, or beside one it cannot import,
+   the guard allows every call and warns you on each one. A project that pins the files at a release, as one
    made from the Buildforge Kit does, takes each new release with `python3
    scripts/shared_checks.py update compose_guard <release>` and `update
    compose_wrappers <release>`, never by a copy or an edit by hand: the pin

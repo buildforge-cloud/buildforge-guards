@@ -1509,16 +1509,39 @@ class TheHookProcess(InAProject):
                 done = run_guard(payload, cwd=self.elsewhere, project=self.project)
                 self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
 
-    def test_without_its_wrappers_beside_it_it_allows_and_says_why(self):
-        """⚠️ A copy without compose_wrappers.py must not block every call, and
-        must say on stderr which file it lacks."""
+    def warning_of(self, beside: str | None) -> str:
+        """Run a copy of the guard with `beside` as the compose_wrappers.py next
+        to it (None: no such file) on a live call; return what it warns.
+        ⚠️ It must decide nothing: a deny blocks work, and an allow would skip
+        the user's own permission prompt. It warns on stdout, because Claude
+        Code shows no stderr of a hook that exits 0."""
         alone = self.elsewhere / "hooks" / "compose_guard.py"
         alone.parent.mkdir()
         shutil.copy(GUARD, alone)
+        if beside is not None:
+            (alone.parent / "compose_wrappers.py").write_text(beside, encoding="utf-8")
         payload = {"tool_name": "Bash", "tool_input": {"command": "docker compose up -d"}}
         done = run_hook(payload, guard=alone, cwd=self.elsewhere, project=self.project)
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
-        self.assertIn("compose_wrappers.py", done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        output = json.loads(done.stdout or "{}")
+        self.assertNotIn("hookSpecificOutput", output, "it decided the call")
+        self.assertIn("systemMessage", output, "it allowed every call and warned nobody")
+        return output["systemMessage"]
+
+    def test_without_its_wrappers_beside_it_it_allows_and_warns(self):
+        """⚠️ A pinned project that updates compose_guard alone has a guard that
+        guards nothing: each call must say so, and name the file it lacks."""
+        self.assertIn("compose_wrappers.py", self.warning_of(None))
+
+    def test_beside_another_release_s_wrappers_it_says_what_it_could_not_import(self):
+        """The file is there, so "no compose_wrappers.py" would send the user
+        looking for a file they have."""
+        message = self.warning_of('__version__ = "0.0.1"\n')
+        self.assertIn("cannot import", message)
+        self.assertNotIn("no compose_wrappers.py", message)
+
+    def test_beside_wrappers_it_cannot_read_it_allows_and_warns(self):
+        self.assertIn("SyntaxError", self.warning_of("def (\n"))
 
     def test_under_isolated_python_it_still_finds_its_wrappers(self):
         """`python3 -I` puts no script folder on the path, so that no file planted

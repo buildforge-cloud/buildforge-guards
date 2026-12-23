@@ -90,9 +90,11 @@ if HERE not in sys.path:
 try:
     from compose_wrappers import (HELD, SHELLS, STARTS_SHELL, options_width, program, reads_commands,
                                   shell_string, su_strings, unwrap, watch_command)
-    WRAPPERS_FOUND = True
-except ImportError:  # copied without it: main() allows each call and says why
-    WRAPPERS_FOUND = False
+    WRAPPERS_TROUBLE = ""
+except Exception as error:  # noqa: BLE001 -- copied without it, or beside another: main() allows and warns
+    WRAPPERS_TROUBLE = (f"no compose_wrappers.py beside {HERE}"
+                        if isinstance(error, ModuleNotFoundError) and error.name == "compose_wrappers"
+                        else f"its compose_wrappers.py: {type(error).__name__}: {error}")
 
 # Where a project tunes this guard, relative to its root.
 CONFIG = Path(".claude") / "guards.json"
@@ -1380,8 +1382,12 @@ def main() -> int:
         return 0
     if not isinstance(command, str) or not command:
         return 0
-    if not WRAPPERS_FOUND:
-        sys.stderr.write(f"compose guard: allowed, no compose_wrappers.py beside {HERE} to read the call with\n")
+    if WRAPPERS_TROUBLE:
+        # ⚠️ On stdout, decided nothing: Claude Code shows no stderr of a hook
+        # that exits 0, and a guard that guards nothing must say so.
+        warning = (f"compose guard: allowed, and guards nothing until fixed: {WRAPPERS_TROUBLE}. "
+                   "Put compose_wrappers.py from the same release beside compose_guard.py.")
+        sys.stdout.write(json.dumps({"systemMessage": warning}))
         return 0
 
     try:

@@ -1,8 +1,8 @@
 """What a command runs, past the commands that run it: compose_guard's wrapper reader.
 
 Not a hook. compose_guard.py imports it from its own folder, so the two go
-together: copied without it, compose_guard allows each call and says why on
-stderr. Stdlib only. compose_guard's page, docs/compose_guard.md, has the
+together: copied without it, compose_guard allows each call and warns the
+user on each one. Stdlib only. compose_guard's page, docs/compose_guard.md, has the
 install steps.
 
 ⚠️ **A project that pins compose_guard pins this file beside it, at the same
