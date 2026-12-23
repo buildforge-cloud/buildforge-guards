@@ -265,7 +265,7 @@ class ACleanMachine(unittest.TestCase):
     def test_pair_each_example_command_runs_as_written_from_the_project(self):
         hooks = self.project / ".claude" / "hooks"
         hooks.mkdir()
-        for name in ("shellparse.py", *(f"{guard}.py" for guard in PLUGIN)):
+        for name in ("shellparse.py", "compose_wrappers.py", *(f"{guard}.py" for guard in PLUGIN)):
             shutil.copy(ROOT / "guards" / name, hooks / name)
         for guard in PLUGIN:
             refused, fine = self.samples(guard)

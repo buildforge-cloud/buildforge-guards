@@ -1509,6 +1509,24 @@ class TheHookProcess(InAProject):
                 done = run_guard(payload, cwd=self.elsewhere, project=self.project)
                 self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
 
+    def test_without_its_wrappers_beside_it_it_allows_and_says_why(self):
+        """⚠️ A copy without compose_wrappers.py must not block every call, and
+        must say on stderr which file it lacks."""
+        alone = self.elsewhere / "hooks" / "compose_guard.py"
+        alone.parent.mkdir()
+        shutil.copy(GUARD, alone)
+        payload = {"tool_name": "Bash", "tool_input": {"command": "docker compose up -d"}}
+        done = run_hook(payload, guard=alone, cwd=self.elsewhere, project=self.project)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
+        self.assertIn("compose_wrappers.py", done.stderr)
+
+    def test_under_isolated_python_it_still_finds_its_wrappers(self):
+        """`python3 -I` puts no script folder on the path, so that no file planted
+        there runs; the guard finds compose_wrappers.py beside itself."""
+        payload = {"tool_name": "Bash", "tool_input": {"command": "docker compose up -d"}}
+        answer = answer_of(run_hook(payload, guard=GUARD, cwd=self.elsewhere, project=self.project, flags=("-I",)))
+        self.assertEqual(answer and answer["permissionDecision"], "deny")
+
 
 class AConfigItCannotUse(InAProject):
     """⚠️ A config the guard cannot use is ignored, and the rule above still
@@ -1786,9 +1804,14 @@ class ThePage(InAProject):
         self.fail("docs/compose_guard.md has no ```json block with a PreToolUse hook running compose_guard.py")
 
     def install_as_the_page_says(self) -> None:
-        target = self.project / ".claude" / "hooks" / "compose_guard.py"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(GUARD, target)
+        """Copy each guards/ file the install steps name into .claude/hooks/."""
+        steps = PAGE.read_text(encoding="utf-8").split("\n## Install by hand\n", 1)[1].split("\n## ", 1)[0]
+        named = sorted(set(re.findall(r"`guards/([\w.]+\.py)`", steps)))
+        self.assertIn("compose_guard.py", named, "the install steps name no guards/compose_guard.py")
+        target = self.project / ".claude" / "hooks"
+        target.mkdir(parents=True, exist_ok=True)
+        for name in named:
+            shutil.copy(GUARD.parent / name, target / name)
 
     def run_entry(self, command: str) -> subprocess.CompletedProcess:
         _, hook = self.hook_entry()
