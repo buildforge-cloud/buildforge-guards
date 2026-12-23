@@ -161,11 +161,21 @@ other guards, and so the plugin and `examples/settings.json`, need 3.9.
    [`guards/compose_wrappers.py`](../guards/compose_wrappers.py), the
    wrapper reader it imports, to `.claude/hooks/` in your project. Both go
    in the same folder: without the second, or beside one it cannot import,
-   the guard allows every call and warns you on each one. A project that pins the files at a release, as one
-   made from the Buildforge Kit does, takes each new release with `python3
+   the guard allows every call and warns you on each one.
+
+   A project that pins the files at a release, as one made from the
+   Buildforge Kit does, takes each new release with `python3
    scripts/shared_checks.py update compose_guard <release>` and `update
    compose_wrappers <release>`, never by a copy or an edit by hand: the pin
-   refuses a file that is not its release byte for byte.
+   refuses a file that is not its release byte for byte. compose_guard
+   declares `__needs__ = "compose_wrappers 0.4.5"`, so the pin refuses a
+   lock that holds compose_guard 0.4.5 or later without compose_wrappers.
+   The lock has never held compose_wrappers, so its first update says
+   where the file lives:
+
+   ```sh
+   python3 scripts/shared_checks.py update compose_wrappers <release> --from https://github.com/buildforge-cloud/buildforge-guards.git --path guards/compose_wrappers.py --into .claude/hooks
+   ```
 2. Add this hook entry to the project's `.claude/settings.json`. If the file
    already has a `hooks` key, add the `PreToolUse` item to it.
 

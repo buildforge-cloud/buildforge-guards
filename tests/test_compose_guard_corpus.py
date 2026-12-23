@@ -39,7 +39,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = "guards/compose_guard.py"
-WRAPPERS = "guards/compose_wrappers.py"  # what it imports, from 0.4.4
+WRAPPERS = "guards/compose_wrappers.py"  # what it imports, from 0.4.5
 
 sys.path.insert(0, str((ROOT / GUARD).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))

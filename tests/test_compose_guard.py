@@ -1897,6 +1897,49 @@ class ThePage(InAProject):
         self.assertDenied(SCOPED.format(file=files[0]))
 
 
+class ThePin(unittest.TestCase):
+    """⚠️ A project made from the Buildforge Kit pins both files with
+    shared_checks.py, which reads each line below only on a line of its own,
+    with nothing after the closing quote. A version it cannot read is no pin,
+    and a need it cannot read is no need: an update of compose_guard alone
+    would then leave compose_wrappers.py behind, and the guard guards nothing."""
+
+    VERSION = re.compile(r'^__version__ = "(\d+\.\d+\.\d+)"$', re.MULTILINE)
+    NEEDS = re.compile(r'^__needs__ = "([^"]*)"$', re.MULTILINE)
+    FILES = (GUARD, GUARD.parent / "compose_wrappers.py")
+
+    @staticmethod
+    def release(text: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in text.split("."))
+
+    def test_each_file_declares_its_version_on_a_line_of_its_own(self):
+        for path in self.FILES:
+            with self.subTest(file=path.name):
+                found = self.VERSION.search(path.read_text(encoding="utf-8"))
+                self.assertIsNotNone(found, f"{path.name}: no `__version__ = \"x.y.z\"` line with nothing after it")
+
+    def test_the_guard_needs_the_wrappers_beside_it(self):
+        found = self.NEEDS.search(GUARD.read_text(encoding="utf-8"))
+        self.assertIsNotNone(found, "compose_guard.py declares no `__needs__` line")
+        need = re.fullmatch(r"compose_wrappers (\d+\.\d+\.\d+)", found[1])
+        self.assertIsNotNone(need, f"the need {found[1]!r} is not `compose_wrappers x.y.z`")
+        wrappers = self.VERSION.search(self.FILES[1].read_text(encoding="utf-8"))[1]
+        self.assertLessEqual(self.release(need[1]), self.release(wrappers),
+                             f"compose_guard needs compose_wrappers {need[1]}; the one beside it is {wrappers}")
+
+    def test_the_first_update_of_the_wrappers_is_written_out(self):
+        """It is a part the lock never held, so the pin must be told where it lives."""
+        first = ("shared_checks.py update compose_wrappers <release> --from "
+                 "https://github.com/buildforge-cloud/buildforge-guards.git "
+                 "--path guards/compose_wrappers.py --into .claude/hooks")
+        for where, path in (("the page", PAGE), ("compose_guard's docstring", GUARD),
+                            ("compose_wrappers' docstring", self.FILES[1])):
+            text = path.read_text(encoding="utf-8")
+            text = text if path == PAGE else text.split('"""')[1]
+            with self.subTest(where=where):
+                self.assertTrue(first in " ".join(text.split()), f"{where} must name `{first}`")
+
+
 class TheCiWorkflow(unittest.TestCase):
     """Read as text: the tests stay stdlib only, so no YAML parser."""
 

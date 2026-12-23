@@ -8,7 +8,11 @@ install steps.
 ⚠️ **A project that pins compose_guard pins this file beside it, at the same
 release, with `shared_checks.py update compose_wrappers <release>`, never by a
 copy or an edit by hand**: the pin refuses a file that is not its release byte
-for byte.
+for byte, and compose_guard's `__needs__` line refuses a lock without this
+file. The lock never held it before 0.4.5, so the first update says where it
+lives: `shared_checks.py update compose_wrappers <release> --from
+https://github.com/buildforge-cloud/buildforge-guards.git --path guards/compose_wrappers.py
+--into .claude/hooks`.
 
 It reads the words of one command, as compose_guard's scan() and
 simple_commands() leave them: past each `VAR=x` and each wrapper (`sudo -E`,
@@ -22,7 +26,7 @@ import os
 import re
 import shlex
 
-__version__ = "0.4.4"
+__version__ = "0.4.5"
 
 # ⚠️ **The options that take a value, for each program that runs the command
 # after it.** Unless the value is skipped with its option, `sudo -u root docker

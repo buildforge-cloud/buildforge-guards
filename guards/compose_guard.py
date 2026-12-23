@@ -8,7 +8,11 @@ the install steps.
 ⚠️ **A project that pins this file at a release takes each new one with
 `shared_checks.py update compose_guard <release>`, and compose_wrappers.py
 with `update compose_wrappers <release>`, never by a copy or an edit by
-hand**: the pin refuses a file that is not its release byte for byte.
+hand**: the pin refuses a file that is not its release byte for byte. Its
+`__needs__` line makes the pin refuse this file without compose_wrappers;
+the first time, take it with `shared_checks.py update compose_wrappers
+<release> --from https://github.com/buildforge-cloud/buildforge-guards.git --path
+guards/compose_wrappers.py --into .claude/hooks`.
 
 ## The incident this exists for
 
@@ -82,7 +86,11 @@ import shlex
 import sys
 from pathlib import Path
 
-__version__ = "0.4.4"  # needs compose_wrappers 0.4.4, which holds the wrapper reader
+# ⚠️ shared_checks.py reads each of these only on a line of its own, with
+# nothing after the quote: a pin of this file then needs compose_wrappers.py
+# at that release or later, and refuses a lock without it.
+__version__ = "0.4.5"
+__needs__ = "compose_wrappers 0.4.5"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
