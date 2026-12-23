@@ -49,6 +49,11 @@ lines and a link per page.
   one of them runs goes in the reading that has it, not in the usual one. Each
   `${...}` is judged as the words it holds, and as one word or none
   (`as_one_word()`): a `-f` in a `${F:+-f $F}` may not be there.
+  `in_braces()` writes each brace expansion out, and the text is judged
+  both so and as written (dash has no braces): check a change to it against
+  real bash with `ask()` of `tests/ask_shells.py`, which returns the words
+  each run got. The jail unsets every variable, so ask a call that is live
+  only with one set (`$SUDO -E ...`) with `SUDO=sudo; ` before it.
   `tests/test_compose_guard_corpus.py` asks the last release tag and this copy
   the same calls, and fails on one that only the release refuses. Then run
   `python3 tests/ask_shells.py` (Linux, by hand, never in CI): it asks real

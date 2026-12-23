@@ -1509,6 +1509,47 @@ class TheHookProcess(InAProject):
                 done = run_guard(payload, cwd=self.elsewhere, project=self.project)
                 self.assertEqual((done.returncode, done.stdout.strip()), (0, ""), done.stderr)
 
+    def warning_of(self, beside: str | None) -> str:
+        """Run a copy of the guard with `beside` as the compose_wrappers.py next
+        to it (None: no such file) on a live call; return what it warns.
+        ⚠️ It must decide nothing: a deny blocks work, and an allow would skip
+        the user's own permission prompt. It warns on stdout, because Claude
+        Code shows no stderr of a hook that exits 0."""
+        alone = self.elsewhere / "hooks" / "compose_guard.py"
+        alone.parent.mkdir()
+        shutil.copy(GUARD, alone)
+        if beside is not None:
+            (alone.parent / "compose_wrappers.py").write_text(beside, encoding="utf-8")
+        payload = {"tool_name": "Bash", "tool_input": {"command": "docker compose up -d"}}
+        done = run_hook(payload, guard=alone, cwd=self.elsewhere, project=self.project)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        output = json.loads(done.stdout or "{}")
+        self.assertNotIn("hookSpecificOutput", output, "it decided the call")
+        self.assertIn("systemMessage", output, "it allowed every call and warned nobody")
+        return output["systemMessage"]
+
+    def test_without_its_wrappers_beside_it_it_allows_and_warns(self):
+        """⚠️ A pinned project that updates compose_guard alone has a guard that
+        guards nothing: each call must say so, and name the file it lacks."""
+        self.assertIn("compose_wrappers.py", self.warning_of(None))
+
+    def test_beside_another_release_s_wrappers_it_says_what_it_could_not_import(self):
+        """The file is there, so "no compose_wrappers.py" would send the user
+        looking for a file they have."""
+        message = self.warning_of('__version__ = "0.0.1"\n')
+        self.assertIn("cannot import", message)
+        self.assertNotIn("no compose_wrappers.py", message)
+
+    def test_beside_wrappers_it_cannot_read_it_allows_and_warns(self):
+        self.assertIn("SyntaxError", self.warning_of("def (\n"))
+
+    def test_under_isolated_python_it_still_finds_its_wrappers(self):
+        """`python3 -I` puts no script folder on the path, so that no file planted
+        there runs; the guard finds compose_wrappers.py beside itself."""
+        payload = {"tool_name": "Bash", "tool_input": {"command": "docker compose up -d"}}
+        answer = answer_of(run_hook(payload, guard=GUARD, cwd=self.elsewhere, project=self.project, flags=("-I",)))
+        self.assertEqual(answer and answer["permissionDecision"], "deny")
+
 
 class AConfigItCannotUse(InAProject):
     """⚠️ A config the guard cannot use is ignored, and the rule above still
@@ -1786,9 +1827,14 @@ class ThePage(InAProject):
         self.fail("docs/compose_guard.md has no ```json block with a PreToolUse hook running compose_guard.py")
 
     def install_as_the_page_says(self) -> None:
-        target = self.project / ".claude" / "hooks" / "compose_guard.py"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(GUARD, target)
+        """Copy each guards/ file the install steps name into .claude/hooks/."""
+        steps = PAGE.read_text(encoding="utf-8").split("\n## Install by hand\n", 1)[1].split("\n## ", 1)[0]
+        named = sorted(set(re.findall(r"`guards/([\w.]+\.py)`", steps)))
+        self.assertIn("compose_guard.py", named, "the install steps name no guards/compose_guard.py")
+        target = self.project / ".claude" / "hooks"
+        target.mkdir(parents=True, exist_ok=True)
+        for name in named:
+            shutil.copy(GUARD.parent / name, target / name)
 
     def run_entry(self, command: str) -> subprocess.CompletedProcess:
         _, hook = self.hook_entry()
@@ -1849,6 +1895,49 @@ class ThePage(InAProject):
         files = json.loads(examples[0])["compose_guard"]["protected_compose_files"]
         self.assertTrue(files, "the example lists no protected compose file")
         self.assertDenied(SCOPED.format(file=files[0]))
+
+
+class ThePin(unittest.TestCase):
+    """⚠️ A project made from the Buildforge Kit pins both files with
+    shared_checks.py, which reads each line below only on a line of its own,
+    with nothing after the closing quote. A version it cannot read is no pin,
+    and a need it cannot read is no need: an update of compose_guard alone
+    would then leave compose_wrappers.py behind, and the guard guards nothing."""
+
+    VERSION = re.compile(r'^__version__ = "(\d+\.\d+\.\d+)"$', re.MULTILINE)
+    NEEDS = re.compile(r'^__needs__ = "([^"]*)"$', re.MULTILINE)
+    FILES = (GUARD, GUARD.parent / "compose_wrappers.py")
+
+    @staticmethod
+    def release(text: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in text.split("."))
+
+    def test_each_file_declares_its_version_on_a_line_of_its_own(self):
+        for path in self.FILES:
+            with self.subTest(file=path.name):
+                found = self.VERSION.search(path.read_text(encoding="utf-8"))
+                self.assertIsNotNone(found, f"{path.name}: no `__version__ = \"x.y.z\"` line with nothing after it")
+
+    def test_the_guard_needs_the_wrappers_beside_it(self):
+        found = self.NEEDS.search(GUARD.read_text(encoding="utf-8"))
+        self.assertIsNotNone(found, "compose_guard.py declares no `__needs__` line")
+        need = re.fullmatch(r"compose_wrappers (\d+\.\d+\.\d+)", found[1])
+        self.assertIsNotNone(need, f"the need {found[1]!r} is not `compose_wrappers x.y.z`")
+        wrappers = self.VERSION.search(self.FILES[1].read_text(encoding="utf-8"))[1]
+        self.assertLessEqual(self.release(need[1]), self.release(wrappers),
+                             f"compose_guard needs compose_wrappers {need[1]}; the one beside it is {wrappers}")
+
+    def test_the_first_update_of_the_wrappers_is_written_out(self):
+        """It is a part the lock never held, so the pin must be told where it lives."""
+        first = ("shared_checks.py update compose_wrappers <release> --from "
+                 "https://github.com/buildforge-cloud/buildforge-guards.git "
+                 "--path guards/compose_wrappers.py --into .claude/hooks")
+        for where, path in (("the page", PAGE), ("compose_guard's docstring", GUARD),
+                            ("compose_wrappers' docstring", self.FILES[1])):
+            text = path.read_text(encoding="utf-8")
+            text = text if path == PAGE else text.split('"""')[1]
+            with self.subTest(where=where):
+                self.assertTrue(first in " ".join(text.split()), f"{where} must name `{first}`")
 
 
 class TheCiWorkflow(unittest.TestCase):
