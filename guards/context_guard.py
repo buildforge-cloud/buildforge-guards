@@ -59,9 +59,10 @@ too, as their calls only fail or flood.
 ignored, as a value it cannot use is, so one file write, the agent's own too,
 cannot loosen the guard. No folder is exempt from the `write` rule but those
 the caller of refusal() passes in code, as `scratchpads` (each holds
-`<project>/<session id>/scratchpad/`; claude_tmp.own_roots() gives Claude
-Code's own) and `memories` (each holds `<project>/memory/`). The hook run on
-its own passes none.
+`<project>/<session id>/scratchpad/`, or `s/<n>/scratchpad/` with n made from
+the session id, short_name(); claude_tmp.own_roots() gives Claude Code's own)
+and `memories` (each holds `<project>/memory/`). The hook run on its own
+passes none.
 
 ## What it does not catch
 
@@ -92,13 +93,14 @@ or empty, nothing is written.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sys
 from pathlib import Path
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -126,6 +128,7 @@ MAX_CONTEXT = 20  # grep -A/-B/-C lines on a source file
 MAX_BYTES = 8000  # bytes of a write it lets pass: one long line is bloat too
 UNKNOWN = 10 ** 9  # the lines of a file whose length is not known here (gh api's raw contents)
 CHUNK = 1 << 16  # bytes read at a time when counting a file's lines
+SHORT = "s"  # the folder of Claude Code's short scratchpads: <root>/s/<short_name()>/scratchpad/
 
 SOURCE = {".py", ".sh", ".yml", ".yaml", ".js", ".cjs", ".mjs", ".tsx", ".ts", ".css", ".html", ".vue", ".svelte",
           ".astro"}
@@ -666,13 +669,22 @@ def parts_under(path: str, root: str) -> list[str] | None:
     return None if rel == os.pardir or rel.startswith(os.pardir + os.sep) else rel.split(os.sep)
 
 
+def short_name(session: str) -> str:
+    """The number Claude Code (2.1.335 on) names a session's short folder by: the first 8 bytes of
+    the sha256 of its id, big-endian, mod 10**12, with zeros in front up to 12 digits."""
+    digest = hashlib.sha256(session.encode("utf-8", "surrogatepass")).digest()  # JSON lets a lone surrogate through
+    return f"{int.from_bytes(digest[:8], 'big') % 10 ** 12:012d}"
+
+
 def place(path: str, session: str, folders: dict) -> str | None:
-    """"scratchpad" for a file in the session's own <project>/<session>/scratchpad/ under
-    one of the exempt scratchpads (in a sub-folder too), "memory" for one in a
-    <project>/memory/ folder under one of the exempt memories; else None."""
-    for root in folders["scratchpads"]:
+    """"scratchpad" for a file in the session's own <project>/<session>/scratchpad/ or
+    s/<short_name()>/scratchpad/ under one of the exempt scratchpads (in a sub-folder too),
+    "memory" for one in a <project>/memory/ folder under one of the exempt memories; else
+    None. A call with no session id has no scratchpad."""
+    for root in folders["scratchpads"] if session else ():
         parts = parts_under(path, root)
-        if parts is not None and len(parts) >= 4 and parts[1] == session and parts[2] == "scratchpad":
+        if parts is not None and len(parts) >= 4 and parts[2] == "scratchpad" and (
+                parts[1] == session or parts[:2] == [SHORT, short_name(session)]):
             return "scratchpad"
     for root in folders["memories"]:
         parts = parts_under(path, root)
@@ -705,9 +717,9 @@ def refusal(hook: dict, settings: dict | None = None, scratchpads=(), memories=(
     """(rule, why) the call is refused under; None when it passes. settings: LIMITS by default.
 
     scratchpads and memories are the folders the caller exempts from the `write` rule, in
-    code: roots that each hold <project>/<session id>/scratchpad/ (claude_tmp.own_roots() gives
-    Claude Code's own), and roots that each hold <project>/memory/. None by default, and never
-    from the config: a file write must not loosen the guard."""
+    code: roots that each hold <project>/<session id>/scratchpad/ or s/<short_name()>/scratchpad/
+    (claude_tmp.own_roots() gives Claude Code's own), and roots that each hold <project>/memory/.
+    None by default, and never from the config: a file write must not loosen the guard."""
     settings = LIMITS if settings is None else settings
     folders = {"scratchpads": tuple(scratchpads), "memories": tuple(memories)}
     tool, tool_input = hook.get("tool_name"), hook.get("tool_input")

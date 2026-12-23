@@ -207,9 +207,11 @@ that imports the guard can, in code, where a file the agent writes cannot
 reach: `context_guard.refusal(hook, settings, scratchpads=..., memories=...)`
 returns the rule and the reason a call is refused under, or `None`.
 
-- `scratchpads`: folders that each hold `<project>/<session id>/scratchpad/`.
-  [`claude_tmp`](../guards/claude_tmp.py)'s `own_roots()` gives the ones Claude
-  Code makes, under `$CLAUDE_CODE_TMPDIR`, `$TMPDIR` or `/tmp`. A `Write` in
+- `scratchpads`: folders that each hold `<project>/<session id>/scratchpad/`,
+  or, as Claude Code 2.1.335 and later may name it, `s/<n>/scratchpad/`: `n` is
+  12 digits made from the session id, so another session's folder stays
+  refused. [`claude_tmp`](../guards/claude_tmp.py)'s `own_roots()` gives the
+  ones Claude Code makes, under `$CLAUDE_CODE_TMPDIR`, `$TMPDIR` or `/tmp`. A `Write` in
   the session's own scratchpad passes up to `max_scratch` lines, an `Edit`
   up to `max_edit` lines of old and new text together.
 - `memories`: folders that each hold `<project>/memory/`, such as
