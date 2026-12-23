@@ -17,7 +17,11 @@ lines and a link per page.
   test pins this. Another pins the checkout's `fetch-depth: 0`: the corpus test
   reads the last release from its tag.
 - **Versions**: each guard has a `__version__`. A release is a tag (`v0.1.0`)
-  made after the merge, never from a PR.
+  made after the merge, never from a PR. A file a project pins has its
+  `__version__` and `__needs__` each on a line of its own, nothing after the
+  closing quote, or shared_checks.py reads neither. compose_guard's `__needs__`
+  names compose_wrappers at the oldest release that serves it; `ThePin` in
+  `tests/test_compose_guard.py` reads both lines as the pin does.
 - **Plugin**: `.claude-plugin/plugin.json` and `marketplace.json` carry one
   version, the next tag's, bumped in the PR before the tag: the plugin cache
   keys on it, so an unbumped release never reaches an installed plugin.
@@ -29,10 +33,16 @@ lines and a link per page.
   reads Bash calls imports it from its own folder, as push_guard,
   context_guard and memory_nudge do (memory_nudge to read the files a Bash
   call writes), so each one's install steps name both files. Copied without it, such a guard
-  allows every call and says why on stderr. compose_guard imports nothing:
-  a project pins it as one file at a release, so a shell form it needs is
-  written into it, with its own tests, even where shellparse reads it too.
-  Its `scan()` reads quotes, comments, `$((...))` and heredocs in one walk,
+  allows every call and says why on stderr. compose_guard imports
+  only `guards/compose_wrappers.py`, its reader of the commands that run
+  another (`unwrap()`, `shell_string()` and their tables), never shellparse: a
+  project pins the two at one release, so a shell form it needs is written
+  into one of them, with its own tests, even where shellparse reads it too.
+  Without a compose_wrappers.py it can import, it allows every call and warns
+  on each in a `systemMessage`: Claude Code shows no stderr of a hook that
+  exits 0. The corpus test's `released()` loads a release's compose_wrappers.py
+  from the same tag, or this copy's would judge for it.
+  compose_guard's `scan()` reads quotes, comments, `$((...))` and heredocs in one walk,
   and a token that was quoted holds a MARK until `simple_commands()` takes it
   off: compare a token with an operator before that, never after, or a quoted
   `'<>'` is the redirect. When the walk ends with something open, `verdict()`
@@ -62,7 +72,8 @@ lines and a link per page.
   by hand. The corpus holds only shapes the tests have, so a new kind of shape
   needs a test first.
   Its docstring and page say to move a pinned copy with `shared_checks.py
-  update compose_guard <release>`, never by a copy. shellparse also holds git's own options
+  update compose_guard <release>` and `update compose_wrappers <release>` (the
+  first time with `--from`, `--path` and `--into`), never by a copy. shellparse also holds git's own options
   (`GIT_TAKES`, `git_verb()`): one table for every guard that reads git, never
   a copy in a guard. `guards/claude_tmp.py` is no hook either: it gives Claude
   Code's scratchpad roots to a hook of your own that calls

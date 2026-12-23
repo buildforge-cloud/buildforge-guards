@@ -877,6 +877,76 @@ class TheWriteRule(InAFolder):
         self.assertIn("up to 5 lines", why)
 
 
+class TheShortScratchpad(InAFolder):
+    """Claude Code's short layout (2.1.335 on): <root>/s/<n>/scratchpad/, n a number made from
+    the session's id. The numbers below are written out, not made with the guard's own code."""
+
+    S1, S2 = "561571426695", "354479899434"  # of the sessions s1 (this hook's) and s2
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "claude-1"
+        self.scratch = self.root / "s" / self.S1 / "scratchpad"
+        self.scratch.mkdir(parents=True)
+        self.folders = {"scratchpads": (str(self.root),)}
+
+    def write(self, path, count: int = 1) -> dict:
+        return {"file_path": str(path), "content": lines_of(count)}
+
+    def test_pair_the_session_s_own_is_its_scratchpad_and_another_session_s_is_not(self):
+        other = self.root / "s" / self.S2 / "scratchpad"
+        other.mkdir(parents=True)
+        self.assertEqual(g.place(str(self.scratch / "x.md"), "s1", {**self.folders, "memories": ()}), "scratchpad")
+        self.assertPasses("Write", self.write(self.scratch / "x.md"))
+        self.assertPasses("Write", self.write(self.scratch / "notes" / "x.md"))
+        self.assertRefused("Write", self.write(other / "x.md"), "write")
+        self.assertPasses("Write", self.write(other / "x.md"), session_id="s2")
+
+    def test_pair_its_limits_are_the_long_layout_s(self):
+        self.assertPasses("Write", self.write(self.scratch / "x.md", 60))
+        self.assertRefused("Write", self.write(self.scratch / "x.md", 61), "write")
+        edit = {"file_path": str(self.scratch / "x.md"), "old_string": lines_of(8)}
+        self.assertPasses("Edit", {**edit, "new_string": lines_of(12)})
+        self.assertRefused("Edit", {**edit, "new_string": lines_of(13)}, "write")
+
+    def test_pair_a_small_number_has_its_zeros_in_front(self):
+        """Claude Code pads it to 12 digits: a folder with the bare number is none it made."""
+        for name, passes in (("004290636982", True), ("4290636982", False)):  # the session s22
+            with self.subTest(name=name):
+                found = self.found("Write", self.write(self.root / "s" / name / "scratchpad" / "x.md"),
+                                   session_id="s22")
+                self.assertEqual(found is None, passes, found)
+
+    def test_a_path_that_leaves_it_is_refused(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        (self.scratch / "out").symlink_to(repo)
+        for path in (self.scratch / ".." / "x.md", self.scratch / ".." / ".." / self.S2 / "scratchpad" / "x.md",
+                     self.scratch / ".." / ".." / ".." / ".." / "x.md", self.scratch / "out" / "x.md"):
+            with self.subTest(path=path):
+                self.assertRefused("Write", self.write(path), "write")
+
+    def test_a_folder_beside_it_is_refused(self):
+        own = self.scratch.parent
+        for path in (own / "x.md", own / "tasks" / "x.md", own / "scratchpads" / "x.md", self.scratch,
+                     self.root / "t" / self.S1 / "scratchpad" / "x.md", self.root / self.S1 / "scratchpad" / "x.md",
+                     self.tmp / "s" / self.S1 / "scratchpad" / "x.md"):
+            with self.subTest(path=path):
+                self.assertRefused("Write", self.write(path), "write")
+
+    def test_a_call_with_no_session_id_has_none(self):
+        """The empty id has a number too: a folder of that name is no session's."""
+        path = self.root / "s" / "232824261652" / "scratchpad" / "x.md"
+        for session in ("", None):
+            with self.subTest(session=session):
+                self.assertRefused("Write", self.write(path), "write", session_id=session)
+
+    def test_an_id_that_is_no_text_is_refused_not_an_error(self):
+        """⚠️ JSON lets a lone surrogate through, and an exception in the guard allows the call."""
+        self.assertRefused("Write", self.write(self.tmp / "x.md"), "write", session_id="\ud800")
+        self.assertRefused("Write", self.write(self.scratch / "x.md"), "write", session_id="\ud800")
+
+
 class ASubagent(InAFolder):
     """A refusal hands the work to a subagent, so a subagent's own call passes,
     but for the two output flags, which only fail or flood the context."""

@@ -7,7 +7,9 @@ only. Copy it beside the hook that imports it (README.md).
 
 Claude Code makes `claude-<uid>` in `$CLAUDE_CODE_TMPDIR`, else `$TMPDIR`,
 else `/tmp` (own_root()), with each session's `<project folder>/<session
-id>/` (its scratchpad, its tasks) under it. A value that is empty or not an
+id>/` (its scratchpad, its tasks) under it. From 2.1.335 on the scratchpad may
+be in `s/<n>/` there instead, n made from the session id
+(context_guard.short_name()). A value that is empty or not an
 absolute path is passed over: a relative one would name a folder under
 whatever the cwd is. Python's `tempfile.gettempdir()` is not used: it does
 not read `CLAUDE_CODE_TMPDIR`.
@@ -17,7 +19,7 @@ from __future__ import annotations
 
 import os
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 TMP = "/tmp"
 NAMES = ("CLAUDE_CODE_TMPDIR", "TMPDIR")  # the first one set to an absolute path wins
