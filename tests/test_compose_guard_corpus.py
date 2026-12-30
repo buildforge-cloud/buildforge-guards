@@ -39,7 +39,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = "guards/compose_guard.py"
-WRAPPERS = "guards/compose_wrappers.py"  # what it imports, from 0.4.5
 
 sys.path.insert(0, str((ROOT / GUARD).parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -169,25 +168,25 @@ def last_release() -> str | None:
 
 
 def released(tag: str) -> types.ModuleType:
-    """compose_guard as that release has it, with the compose_wrappers.py it
-    imports from that release too: this copy's would judge for it."""
-    try:
-        wrappers = git("show", f"{tag}:{WRAPPERS}")
-    except subprocess.CalledProcessError:
-        wrappers = None  # a release from before the split, of one file
+    """compose_guard as that release has it, with the helpers it imports from
+    that release too: this copy's would judge for it."""
     module = types.ModuleType(f"compose_guard_{tag}")
     module.__file__ = GUARD
-    this_copy = sys.modules.get("compose_wrappers")
+    this_copy = {name: sys.modules[name] for name in cases.HELPERS if name in sys.modules}
     try:
-        if wrappers is not None:
-            helper = sys.modules["compose_wrappers"] = types.ModuleType(f"compose_wrappers_{tag}")
-            exec(compile(wrappers, f"{tag}:{WRAPPERS}", "exec"), vars(helper))  # noqa: S102 -- our own tag
+        for name in cases.HELPERS:  # in this order: compose_rule imports compose_wrappers
+            path = f"{tag}:guards/{name}.py"
+            try:
+                code = git("show", path)
+            except subprocess.CalledProcessError:
+                continue  # a release from before that helper was split off
+            helper = sys.modules[name] = types.ModuleType(f"{name}_{tag}")
+            exec(compile(code, path, "exec"), vars(helper))  # noqa: S102 -- our own tag
         exec(compile(git("show", f"{tag}:{GUARD}"), f"{tag}:{GUARD}", "exec"), vars(module))  # noqa: S102 -- our own tag
     finally:
-        if this_copy is None:
-            sys.modules.pop("compose_wrappers", None)
-        else:
-            sys.modules["compose_wrappers"] = this_copy
+        for name in cases.HELPERS:
+            sys.modules.pop(name, None)
+        sys.modules.update(this_copy)
     return module
 
 
@@ -238,16 +237,20 @@ class NoReleaseIsWeaker(unittest.TestCase):
         self.assertEqual(sorted(let_by(forms, released("v0.7.2"), released("v0.7.3"))), sorted(forms))
 
 
-class AReleaseOfTwoFiles(unittest.TestCase):
-    """⚠️ compose_guard imports compose_wrappers.py from beside it: a release
-    is judged with the one it was tagged with, never this copy's."""
+class AReleaseOfMoreFiles(unittest.TestCase):
+    """⚠️ compose_guard imports its helpers from beside it: a release is judged
+    with the ones it was tagged with, never this copy's."""
 
     TWO_FILES = {f"v9:{GUARD}": "from compose_wrappers import WHOSE\n",
                  "v9:guards/compose_wrappers.py": "WHOSE = \"the release's\"\n"}
+    # The rule imports the wrapper reader too, so that must be the release's by then.
+    THREE_FILES = {**TWO_FILES, f"v9:{GUARD}": "from compose_rule import WHOSE, READER\n",
+                   "v9:guards/compose_rule.py": "from compose_wrappers import WHOSE as READER\n"
+                                                "WHOSE = \"the release's rule\"\n"}
 
     def released_from(self, files: dict[str, str], loaded: bool = True) -> types.ModuleType:
-        """released("v9") from `files`, with this copy's compose_wrappers loaded
-        before, or none; either way it is as it was after."""
+        """released("v9") from `files`, with this copy's helpers loaded before,
+        or none; either way it is as it was after."""
         def show(*args: str) -> str:
             if args[:1] == ("show",) and args[1] in files:
                 return files[args[1]]
@@ -255,19 +258,27 @@ class AReleaseOfTwoFiles(unittest.TestCase):
 
         this_copy = types.SimpleNamespace(WHOSE="this copy's")
         with mock.patch.object(sys.modules[__name__], "git", show), \
-                mock.patch.dict(sys.modules, {"compose_wrappers": this_copy}):
+                mock.patch.dict(sys.modules, dict.fromkeys(cases.HELPERS, this_copy)):
             if not loaded:
-                del sys.modules["compose_wrappers"]
+                for helper in cases.HELPERS:
+                    del sys.modules[helper]
             module = released("v9")
-            self.assertIs(sys.modules.get("compose_wrappers"), this_copy if loaded else None,
-                          "released() left another module in its place")
+            for helper in cases.HELPERS:
+                self.assertIs(sys.modules.get(helper), this_copy if loaded else None,
+                              f"released() left another {helper} in its place")
         return module
 
     def test_a_release_is_read_with_its_own_wrappers(self):
         self.assertEqual(self.released_from(self.TWO_FILES).WHOSE, "the release's")
 
+    def test_a_release_is_read_with_its_own_rule(self):
+        module = self.released_from(self.THREE_FILES)
+        self.assertEqual((module.WHOSE, module.READER), ("the release's rule", "the release's"))
+
     def test_a_release_leaves_none_where_none_was_loaded(self):
-        self.assertEqual(self.released_from(self.TWO_FILES, loaded=False).WHOSE, "the release's")
+        for files in (self.TWO_FILES, self.THREE_FILES):
+            with self.subTest(files=len(files)):
+                self.assertIn("the release's", self.released_from(files, loaded=False).WHOSE)
 
     def test_a_release_of_one_file_is_read_as_before(self):
         module = self.released_from({f"v9:{GUARD}": "WHOSE = 'its own'\n"})

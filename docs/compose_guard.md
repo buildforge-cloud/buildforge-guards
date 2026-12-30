@@ -157,24 +157,27 @@ install the plugin, or it runs twice on each call.
 Requires `python3` (3.8 or newer) for this guard alone. No packages. The
 other guards, and so the plugin and `examples/settings.json`, need 3.9.
 
-1. Copy [`guards/compose_guard.py`](../guards/compose_guard.py) and
-   [`guards/compose_wrappers.py`](../guards/compose_wrappers.py), the
-   wrapper reader it imports, to `.claude/hooks/` in your project. Both go
-   in the same folder: without the second, or beside one it cannot import,
-   the guard allows every call and warns you on each one.
+1. Copy [`guards/compose_guard.py`](../guards/compose_guard.py) and the two
+   files it imports, [`guards/compose_wrappers.py`](../guards/compose_wrappers.py)
+   (its wrapper reader) and [`guards/compose_rule.py`](../guards/compose_rule.py)
+   (its rule for one docker command), to `.claude/hooks/` in your project.
+   All three go in the same folder: without one of the two, or beside one it
+   cannot import, the guard allows every call and warns you on each one.
 
    A project that pins the files at a release, as one made from the
    Buildforge Kit does, takes each new release with `python3
-   scripts/shared_checks.py update compose_guard <release>` and `update
-   compose_wrappers <release>`, never by a copy or an edit by hand: the pin
-   refuses a file that is not its release byte for byte. compose_guard
-   declares `__needs__ = "compose_wrappers 0.4.5"`, so the pin refuses a
-   lock that holds compose_guard 0.4.5 or later without compose_wrappers.
-   The lock has never held compose_wrappers, so its first update says
-   where the file lives:
+   scripts/shared_checks.py update compose_guard <release>`, `update
+   compose_wrappers <release>` and `update compose_rule <release>`, never by
+   a copy or an edit by hand: the pin refuses a file that is not its release
+   byte for byte. compose_guard declares
+   `__needs__ = "compose_wrappers 0.4.5, compose_rule 0.4.6"`, so the pin
+   refuses a lock that holds it without them. A lock from before
+   compose_guard 0.4.5 has never held compose_wrappers, nor one from before
+   0.4.6 compose_rule, so the first update of each says where the file lives:
 
    ```sh
    python3 scripts/shared_checks.py update compose_wrappers <release> --from https://github.com/buildforge-cloud/buildforge-guards.git --path guards/compose_wrappers.py --into .claude/hooks
+   python3 scripts/shared_checks.py update compose_rule <release> --from https://github.com/buildforge-cloud/buildforge-guards.git --path guards/compose_rule.py --into .claude/hooks
    ```
 2. Add this hook entry to the project's `.claude/settings.json`. If the file
    already has a `hooks` key, add the `PreToolUse` item to it.
@@ -198,7 +201,7 @@ other guards, and so the plugin and `examples/settings.json`, need 3.9.
 }
 ```
 
-3. Commit both files, so every clone of the project is guarded and not only
+3. Commit the three files and the settings, so every clone of the project is guarded and not only
    yours. Use `.claude/settings.json`, not `.claude/settings.local.json`,
    which is usually git-ignored.
 
@@ -207,7 +210,7 @@ with code 2, and Claude Code treats exit 2 from a `PreToolUse` hook as "block
 this call", which would block every Bash call. With `|| true` a missing guard
 lets commands through instead.
 
-To guard every project on your machine at once, put both files in
+To guard every project on your machine at once, put the three files in
 `~/.claude/hooks/` and the same entry in `~/.claude/settings.json`, with
 `python3 ~/.claude/hooks/compose_guard.py || true` as the command.
 

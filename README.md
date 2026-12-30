@@ -12,12 +12,13 @@ a page: what it stops, how to install it, configure it and turn it off.
 | [`context_guard`](docs/context_guard.md) | the reads and writes that fill a session's context: a whole PR diff, a long file or source read, an image, a long program typed into a call, file text written in the chat |
 | [`memory_nudge`](docs/memory_nudge.md) | the first write of each memory in a session, once, to ask whether a gate in code (a test, a hook, a check) could do the memory's job instead |
 
-[`shellparse`](guards/shellparse.py), [`compose_wrappers`](guards/compose_wrappers.py)
-and [`claude_tmp`](guards/claude_tmp.py) are no guards. `shellparse` is the
-shell reader `push_guard`, `context_guard` and `memory_nudge` import to read
+[`shellparse`](guards/shellparse.py), [`compose_wrappers`](guards/compose_wrappers.py),
+[`compose_rule`](guards/compose_rule.py) and [`claude_tmp`](guards/claude_tmp.py)
+are no guards. `shellparse` is the shell reader `push_guard`, `context_guard` and `memory_nudge` import to read
 a Bash call as the commands it runs; copy it beside them. `compose_wrappers`
 is `compose_guard`'s reader of the commands that run another (`sudo`, `env`,
-`timeout`, a shell's `-c`); copy it beside `compose_guard`. `claude_tmp` finds where Claude Code keeps a
+`timeout`, a shell's `-c`), and `compose_rule` its rule for one docker command;
+copy both beside `compose_guard`. `claude_tmp` finds where Claude Code keeps a
 session's scratchpad, for a hook of your own that exempts it from
 `context_guard`'s `write` rule.
 
@@ -39,7 +40,8 @@ the project that wants it. If you wired a guard by hand before, delete its hook 
 install the plugin, or it runs twice on each call.
 
 By hand: copy the guard files to `.claude/hooks/` in your project, with
-`shellparse.py` and `compose_wrappers.py` beside them, and their hook entries from
+`shellparse.py`, `compose_wrappers.py` and `compose_rule.py` beside them, and
+their hook entries from
 [`examples/settings.json`](examples/settings.json) into the project's
 `.claude/settings.json`. Each guard's page has the steps.
 
